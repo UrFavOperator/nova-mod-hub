@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write  # attach installers to the release
+
 jobs:
   build:
     strategy:
@@ -33,7 +36,10 @@ jobs:
         run: |
           $env:NOVA_VERSION = "${{ github.ref_name }}".TrimStart("v")
           if ($env:NOVA_VERSION -notmatch '^\d') { $env:NOVA_VERSION = "0.0.0-dev" }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\nova.iss
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc packaging\nova.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Linux tarball
         if: runner.os == 'Linux'
         run: |
