@@ -1,0 +1,99 @@
+# NOVA — Nuclear Option Volunteer Archive
+
+An open mod browser and installer for **Nuclear Option**, on Windows and Linux.
+
+NOVA searches GitHub for anything related to Nuclear Option and shows it all. It doesn't hide mods
+because of compatibility or gameplay policies. Each mod links to its original repository and credits its authors.
+
+## Features
+
+- **GitHub discovery.** NOVA runs several GitHub searches (names, descriptions, topics and READMEs). Repos that
+  only mention the game in their README are kept only after NOVA reads that README and confirms it's a mod.
+  You can add your own searches in Settings.
+- **Categories.** Mods are sorted into Planes, Maps, Missions, Weapons, Gameplay, Sandbox, Toys and Tools.
+  If a mod lands in the wrong place, use *File under:* on its page to move it. NOVA remembers your choice.
+- **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
+  registry), the README, author credits with links, the original GitHub link, and **aircraft specs** when the
+  README has them (speed, thrust, range, armament, and so on).
+- **One-click install** straight from GitHub into your game folder:
+  - `.dll`, `.nobp`, `.zip` and `.7z` packages.
+  - Archives are placed according to their layout: `BepInEx/…`, `plugins/…`, `Missions/…`, or their own
+    folder under `BepInEx/plugins/<ModName>/`.
+  - NOVA records every file it places, so uninstalling removes exactly those files.
+  - SHA-256 is checked whenever the author or registry published a hash.
+  - Dependencies such as Blueprinter are offered and installed first.
+  - If BepInEx 5 is missing, NOVA can install it.
+- **My Hangar.** Shows everything you installed, checks for updates, opens the plugins and missions folders,
+  and lists anything in `plugins` that you installed by hand.
+- **Favorites.** Click ♡ on any card, installed or not, then browse your favorites with the same search and
+  category filters. Favorites are stored offline, so they still show if a repo disappears.
+- **Optional registry metadata.** Turn on NOMNOM metadata in Settings to get download counts, verified hashes
+  and dependency information. It's used only to add information and never to hide mods. Mods that aren't in a
+  registry get an "UNREVIEWED" badge and a one-time reminder to check the source.
+
+## Run from source
+
+Requires Python 3.10 or newer.
+
+```bash
+./run.sh            # Linux
+run.bat             # Windows
+```
+
+The first run creates `.venv` and installs `PySide6` and `py7zr`.
+
+## Build an installable app
+
+```bash
+pip install -r requirements.txt pyinstaller
+python packaging/build.py          # -> dist/NOVA/
+```
+
+- **Linux:** run `packaging/install-linux.sh` to install into `~/.local` with an app-menu entry
+  (`--uninstall` removes it).
+- **Windows:** compile `packaging/nova.iss` with [Inno Setup](https://jrsoftware.org/isinfo.php) to get
+  `dist/NOVA-Setup-x.y.z.exe`, with Start-menu and desktop shortcuts and an uninstaller.
+- **CI:** `.github/workflows/build.yml` builds both platforms when you push a `v*` tag and attaches the
+  installers to the GitHub release.
+
+## Linux / Proton notes
+
+- NOVA finds the game in your Steam libraries, including Flatpak and Snap Steam. Missions go to the Proton prefix:
+  `steamapps/compatdata/2168680/pfx/drive_c/users/steamuser/AppData/LocalLow/Shockfront/NuclearOption/Missions`.
+- For BepInEx to load under Proton, set this Steam launch option for Nuclear Option:
+  `WINEDLLOVERRIDES="winhttp=n,b" %command%`
+- Qt needs `libxcb-cursor0` on X11. If NOVA exits with *"Could not load the Qt platform plugin xcb"*,
+  run `sudo apt install libxcb-cursor0`. Release builds already bundle this library.
+- A few `.7z` mods use compression that pure Python can't decode. NOVA then falls back to the system
+  `7z` (`p7zip-full` on Linux, or 7-Zip on Windows).
+
+## GitHub rate limits
+
+Without a token, GitHub allows 60 API calls per hour and 10 searches per minute. NOVA caches everything on disk
+(searches for 6 hours, READMEs for 1 day, images for 1 week) and fetches READMEs and images through
+`raw.githubusercontent.com`, which doesn't count against the API limit. If you browse a lot, add a
+[personal access token](https://github.com/settings/tokens) in Settings. It needs no scopes.
+
+## Where things are stored
+
+| | Windows | Linux |
+|---|---|---|
+| Settings, library, favorites | `%APPDATA%\NOVA` | `~/.local/share/nova-mod-hub` |
+| Cache | `…\cache` | `…/cache` |
+
+## Code layout
+
+```
+nova/
+  config.py      paths, settings, Steam/Proton game detection
+  github.py      GitHub REST + raw client with disk cache and rate-limit handling
+  catalog.py     discovery, relevance filter, categoriser, README image/spec parsing
+  installer.py   package selection, download, verify, place, uninstall, BepInEx
+  ui/            PySide6 interface (theme, painted widgets, pages, main window)
+packaging/       PyInstaller build, Inno Setup script, Linux installer
+```
+
+## Credits
+
+Mods belong to their authors, and NOVA links back to each original repository. NOVA isn't affiliated with
+Shockfront Studios or the NOMNOM / NOMM projects.

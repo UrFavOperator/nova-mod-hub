@@ -1,0 +1,186 @@
+"""Paths, persistent settings and Nuclear Option install detection (Windows + Linux/Proton)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+APP_NAME = "NOVA"
+APP_TITLE = "NOVA // Nuclear Option Volunteer Archive"
+STEAM_APP_ID = "2168680"
+GAME_FOLDER = "Nuclear Option"
+GAME_EXE = "NuclearOption.exe"
+
+IS_WINDOWS = sys.platform.startswith("win")
+
+
+def data_dir() -> Path:
+    if IS_WINDOWS:
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        d = base / APP_NAME
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+        d = base / "nova-mod-hub"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def cache_dir() -> Path:
+    d = data_dir() / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path: Path, data) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class JsonStore:
+    """A tiny dict persisted to one JSON file."""
+
+    def __init__(self, name: str, default: dict | None = None):
+        self.path = data_dir() / name
+        self.data: dict = _read_json(self.path, default or {})
+
+    def save(self) -> None:
+        _write_json(self.path, self.data)
+
+
+# ---------------------------------------------------------------- steam / game detection
+
+def _steam_roots() -> list[Path]:
+    roots: list[Path] = []
+    if IS_WINDOWS:
+        try:
+            import winreg  # type: ignore
+
+            for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+                              (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")):
+                try:
+                    with winreg.OpenKey(hive, key) as k:
+                        for val in ("SteamPath", "InstallPath"):
+                            try:
+                                roots.append(Path(winreg.QueryValueEx(k, val)[0]))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        for env in ("ProgramFiles(x86)", "ProgramFiles"):
+            if os.environ.get(env):
+                roots.append(Path(os.environ[env]) / "Steam")
+    else:
+        home = Path.home()
+        roots += [home / ".steam" / "steam", home / ".local" / "share" / "Steam",
+                  home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+                  home / "snap" / "steam" / "common" / ".local" / "share" / "Steam"]
+    seen, out = set(), []
+    for r in roots:
+        try:
+            key = r.resolve()
+        except OSError:
+            continue
+        if key not in seen and r.exists():
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def steam_libraries() -> list[Path]:
+    libs: list[Path] = []
+    for root in _steam_roots():
+        libs.append(root)
+        vdf = root / "steamapps" / "libraryfolders.vdf"
+        try:
+            text = vdf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+            libs.append(Path(m.group(1).replace("\\\\", "\\")))
+    seen, out = set(), []
+    for lib in libs:
+        try:
+            key = lib.resolve()
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(lib)
+    return out
+
+
+def detect_game_dir() -> Path | None:
+    for lib in steam_libraries():
+        cand = lib / "steamapps" / "common" / GAME_FOLDER
+        if (cand / GAME_EXE).exists():
+            return cand
+    return None
+
+
+def missions_dir(game_dir: Path | None) -> Path | None:
+    """Where the game keeps user missions (LocalLow on Windows, the Proton prefix on Linux)."""
+    if IS_WINDOWS:
+        return Path.home() / "AppData" / "LocalLow" / "Shockfront" / "NuclearOption" / "Missions"
+    if game_dir is None:
+        return None
+    # game_dir = <library>/steamapps/common/Nuclear Option -> compatdata sits next to common
+    steamapps = game_dir.parent.parent
+    return (steamapps / "compatdata" / STEAM_APP_ID / "pfx" / "drive_c" / "users" / "steamuser"
+            / "AppData" / "LocalLow" / "Shockfront" / "NuclearOption" / "Missions")
+
+
+class Settings(JsonStore):
+    def __init__(self):
+        super().__init__("settings.json", {})
+        if not self.data.get("game_dir"):
+            found = detect_game_dir()
+            if found:
+                self.data["game_dir"] = str(found)
+                self.save()
+
+    @property
+    def game_dir(self) -> Path | None:
+        g = self.data.get("game_dir")
+        return Path(g) if g else None
+
+    @game_dir.setter
+    def game_dir(self, value: Path | None) -> None:
+        self.data["game_dir"] = str(value) if value else ""
+        self.save()
+
+    @property
+    def missions_dir(self) -> Path | None:
+        custom = self.data.get("missions_dir")
+        return Path(custom) if custom else missions_dir(self.game_dir)
+
+    @property
+    def plugins_dir(self) -> Path | None:
+        return self.game_dir / "BepInEx" / "plugins" if self.game_dir else None
+
+    @property
+    def token(self) -> str:
+        return self.data.get("github_token", "").strip()
+
+    @property
+    def extra_queries(self) -> list[str]:
+        return [q for q in self.data.get("extra_queries", []) if q.strip()]
+
+    @property
+    def use_registry(self) -> bool:
+        return self.data.get("use_registry", True)
+
+    def bepinex_installed(self) -> bool:
+        g = self.game_dir
+        return bool(g and (g / "BepInEx" / "core").is_dir())
