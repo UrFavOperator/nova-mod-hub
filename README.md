@@ -2,7 +2,7 @@
 
 An open mod browser and installer for **Nuclear Option**, on Windows and Linux.
 
-NOVA searches GitHub for anything related to Nuclear Option and shows it all. It doesn't hide mods
+NOVA searches GitHub, Nexus Mods and the Steam Workshop for anything related to Nuclear Option and shows it all. It doesn't hide mods
 because of compatibility or gameplay policies. Each mod links to its original repository and credits its authors.
 
 ## Features
@@ -10,6 +10,18 @@ because of compatibility or gameplay policies. Each mod links to its original re
 - **GitHub discovery.** NOVA runs several GitHub searches (names, descriptions, topics and READMEs). Repos that
   only mention the game in their README are kept only after NOVA reads that README and confirms it's a mod.
   You can add your own searches in Settings.
+- **Nexus Mods and Steam Workshop.** Nexus mods are listed with their files and descriptions. Pick
+  *Steam Workshop* in Browse to search the whole Workshop live, with infinite scroll.
+- **Liveries tab.** Browse every Workshop livery by aircraft, see the liveries you've subscribed to grouped by
+  plane, and keep favorites. Subscribing happens in Steam; NOVA watches the Workshop folder and updates on its own.
+- **Choose a version.** Every mod page lists all published versions (registry artifacts, GitHub releases and
+  assets, Nexus files, and a repository snapshot), so you can install an older one or switch between versions.
+- **Launch the game** from the sidebar through Steam. On Linux, NOVA checks your Steam launch options first and
+  warns you if BepInEx wouldn't load.
+- **Plugins folder scan.** NOVA matches what's already in `BepInEx/plugins` to known mods and tracks it in
+  My Hangar. Anything it can't recognise is tracked as a local mod. It runs on startup and from My Hangar.
+- **Theme colors.** Settings → Appearance has RGB sliders and a hex box for the primary and accent colors,
+  plus presets. Changes apply instantly.
 - **Categories.** Mods are sorted into Planes, Maps, Missions, Weapons, Gameplay, Sandbox, Toys and Tools.
   If a mod lands in the wrong place, use *File under:* on its page to move it. NOVA remembers your choice.
 - **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
@@ -55,6 +67,13 @@ python packaging/build.py          # -> dist/NOVA/
   `dist/NOVA-Setup-x.y.z.exe`, with Start-menu and desktop shortcuts and an uninstaller.
 - **CI:** `.github/workflows/build.yml` builds both platforms when you push a `v*` tag and attaches the
   installers to the GitHub release.
+
+## Nexus Mods downloads
+
+Nexus only gives direct download links to Premium accounts. With a Premium API key in Settings, NOVA installs
+Nexus files in one click. Without one, NOVA opens the file's page in your browser. Click *Manual download*
+there and NOVA installs the file as soon as it lands in your Downloads folder. You can also use
+*Install from file…* on the mod page.
 
 ## Linux / Proton notes
 

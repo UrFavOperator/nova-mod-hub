@@ -21,7 +21,8 @@ CATEGORIES = [
     ("toys", "TOYS"),
     ("tools", "TOOLS"),
 ]
-CATEGORY_LABEL = dict(CATEGORIES)
+CATEGORY_LABEL = dict(CATEGORIES) | {"liveries": "LIVERY"}
+SOURCE_LABEL = {"github": "GITHUB", "nexus": "NEXUS", "workshop": "WORKSHOP", "local": "LOCAL"}
 
 # Search queries run against GitHub. Repos must still pass `_is_relevant`.
 SEARCH_QUERIES = [
@@ -107,6 +108,12 @@ class Mod:
     downloads: int = 0
     ai_assisted: bool = False
     archived: bool = False
+    source: str = "github"     # github | nexus | workshop | local
+    ext_id: str = ""           # Nexus mod id / Workshop item id
+    version: str = ""          # latest version as the source reports it (Nexus)
+    aircraft: str = ""         # liveries: the plane they paint
+    kind: str = ""             # workshop: livery | mission | item
+    creator_id: str = ""       # workshop: SteamID64 of the author
 
     def to_dict(self) -> dict:
         return asdict(self)

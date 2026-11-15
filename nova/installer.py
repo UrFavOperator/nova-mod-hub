@@ -12,7 +12,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from .catalog import Mod
+from .catalog import Mod, categorize
 from .config import JsonStore, Settings, cache_dir
 from .github import API, GitHub
 
@@ -36,10 +36,22 @@ class Package:
     note: str = ""
     requires: tuple = ()   # registry ids this package needs (dependencies + the mod it extends)
     conflicts: tuple = ()
+    published: str = ""
+    nexus_file: str = ""   # Nexus file id (url is resolved at install time)
+    size: int = 0
+    title: str = ""
+
+    @property
+    def label(self) -> str:
+        parts = [self.version or "latest", self.title or self.filename]
+        if self.published:
+            parts.append(self.published)
+        parts.append(self.note)
+        return "  ·  ".join(p for p in parts if p)
 
 
-def pick_package(mod: Mod, releases: list[dict]) -> Package | None:
-    """Best installable file: registry artifact, then GitHub release asset."""
+def _registry_packages(mod: Mod) -> list[Package]:
+    out = []
     for art in mod.artifacts:
         if art.get("category", "release") == "release" and art.get("downloadUrl"):
             h = art.get("hash") or ""
@@ -47,24 +59,58 @@ def pick_package(mod: Mod, releases: list[dict]) -> Package | None:
             if (art.get("extends") or {}).get("id"):
                 deps.append(art["extends"]["id"])
             conflicts = [d.get("id") for d in art.get("incompatibilities") or [] if d.get("id")]
-            return Package(art["downloadUrl"].strip(),
-                           (art.get("fileName") or art["downloadUrl"].rsplit("/", 1)[-1]).strip(),
-                           art.get("version", ""), h.split(":", 1)[1] if h.startswith("sha256:") else "",
-                           note="NOMNOM registry artifact", requires=tuple(dict.fromkeys(deps)),
-                           conflicts=tuple(conflicts))
-    ordered = sorted((r for r in releases if not r.get("draft")), key=lambda r: bool(r.get("prerelease")))
-    for rel in ordered:
-        assets = [a for a in rel.get("assets", []) if a["name"].lower().endswith(PACKAGE_EXTS)]
-        if not assets:
+            out.append(Package(art["downloadUrl"].strip(),
+                               (art.get("fileName") or art["downloadUrl"].rsplit("/", 1)[-1]).strip(),
+                               art.get("version", ""), h.split(":", 1)[1] if h.startswith("sha256:") else "",
+                               note="NOMNOM registry artifact", requires=tuple(dict.fromkeys(deps)),
+                               conflicts=tuple(conflicts)))
+    return out
+
+
+def release_packages(mod: Mod, releases: list[dict]) -> list[Package]:
+    """Every installable version: registry artifacts, then each GitHub release's assets, newest first."""
+    out = _registry_packages(mod)
+    known = {(p.version.lstrip("vV"), p.filename.lower()) for p in out}
+    for rel in releases:
+        if rel.get("draft"):
             continue
+        assets = [a for a in rel.get("assets", []) if a["name"].lower().endswith(PACKAGE_EXTS)]
         assets.sort(key=lambda a: (bool(_SKIP_ASSET.search(a["name"])),
                                    PACKAGE_EXTS.index(Path(a["name"].lower()).suffix)))
-        a = assets[0]
-        digest = a.get("digest") or ""
-        return Package(a["browser_download_url"], a["name"], rel.get("tag_name") or rel.get("name") or "",
-                       digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
-                       note="pre-release" if rel.get("prerelease") else "GitHub release")
-    return None
+        for a in assets:
+            if ((rel.get("tag_name") or "").lstrip("vV"), a["name"].lower()) in known:
+                continue  # same file the registry already lists
+            digest = a.get("digest") or ""
+            out.append(Package(a["browser_download_url"], a["name"],
+                               rel.get("tag_name") or rel.get("name") or "",
+                               digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
+                               note="pre-release" if rel.get("prerelease") else "GitHub release",
+                               published=(rel.get("published_at") or "")[:10]))
+    return out
+
+
+def pick_package(mod: Mod, releases: list[dict]) -> Package | None:
+    """Best installable file: registry artifact, then the newest stable release's best asset."""
+    pkgs = release_packages(mod, releases)
+    reg = [p for p in pkgs if p.note == "NOMNOM registry artifact"]
+    stable = [p for p in pkgs if p.note == "GitHub release"]
+    pre = [p for p in pkgs if p.note == "pre-release"]
+    return (reg or stable or pre or [None])[0]
+
+
+def _nexus_filename(f: dict) -> str:
+    """Older Nexus files report a real filename as `uri`; newer ones only a storage path."""
+    uri = (f.get("uri") or "").rsplit("/", 1)[-1]
+    return uri if Path(uri.lower()).suffix in PACKAGE_EXTS else (f.get("name") or uri)
+
+
+def nexus_packages(files: list[dict]) -> list[Package]:
+    return [Package("", _nexus_filename(f), f.get("version") or "",
+                    note=f"Nexus {str(f.get('category') or '').replace('_', ' ').lower()} file",
+                    nexus_file=str(f.get("fileId")), size=int(f.get("sizeInBytes") or 0),
+                    title=f.get("name") or "",
+                    published=time.strftime("%Y-%m-%d", time.gmtime(int(f.get("date") or 0))))
+            for f in files]
 
 
 def source_package(mod: Mod) -> Package:
@@ -124,6 +170,29 @@ def _extract_7z(file: Path, out_dir: Path) -> None:
             raise InstallError("Unsafe path in archive.")
 
 
+def _norm(name: str) -> str:
+    """Comparable mod name: no extension, version suffix, case or punctuation."""
+    n = re.sub(r"\.(dll|nobp|zip|7z)$", "", name.lower())
+    n = re.sub(r"[-_ .]*v?\d+(\.\d+)+.*$", "", n)
+    return re.sub(r"[^a-z0-9]", "", n)
+
+
+def _guess_version(entry: Path) -> str:
+    m = re.search(r"v?(\d+(?:\.\d+)+)", entry.name)
+    if m:
+        return m.group(1)
+    if entry.is_dir():
+        for mf in entry.glob("*manifest*.json"):
+            try:
+                import json
+                v = json.loads(mf.read_text(encoding="utf-8")).get("version_number") or ""
+                if v:
+                    return v
+            except (OSError, ValueError, AttributeError):
+                pass
+    return ""
+
+
 class Library:
     """Installed mods (with the exact files we placed) and favourites."""
 
@@ -133,6 +202,8 @@ class Library:
         self.store = JsonStore("library.json", {"installed": {}, "favorites": {}, "overrides": {}})
         for k in ("installed", "favorites", "overrides"):
             self.store.data.setdefault(k, {})
+        self.workshop: dict[str, dict] = {}
+        self.refresh_workshop()
 
     # ---------------------------------------------------------------- state
     @property
@@ -148,7 +219,19 @@ class Library:
         return self.store.data["overrides"]
 
     def is_installed(self, mid: str) -> bool:
+        if mid.startswith("workshop:"):
+            return mid[9:] in self.workshop
         return mid in self.installed
+
+    # ---------------------------------------------------------------- Steam Workshop
+    def refresh_workshop(self) -> dict[str, dict]:
+        """Re-read which Workshop items Steam has downloaded (subscriptions)."""
+        from .sources import installed_workshop
+        try:
+            self.workshop = installed_workshop()
+        except OSError:
+            self.workshop = {}
+        return self.workshop
 
     def is_favorite(self, mid: str) -> bool:
         return mid in self.favorites
@@ -182,6 +265,48 @@ class Library:
             out.append(entry)
         return out
 
+    def scan_plugins(self, mods: list[Mod]) -> dict:
+        """Match everything in BepInEx/plugins that NOVA didn't place to a known mod and track it.
+
+        Matched entries are recorded under that mod (so they show as installed and can be updated);
+        anything unrecognised is tracked as a local mod. Records whose files are all gone are dropped.
+        """
+        gone = [mid for mid, rec in self.installed.items()
+                if mid != BEPINEX_ID and rec.get("files") and not any(Path(f).exists() for f in rec["files"])]
+        for mid in gone:
+            del self.installed[mid]
+        index: dict[str, list[Mod]] = {}
+        for m in mods:
+            keys = {_norm(m.repo), _norm(m.name), m.registry_id.lower().replace("-", "").replace("_", "")}
+            keys |= {_norm(a.get("fileName") or "") for a in m.artifacts}
+            for k in keys - {""}:
+                index.setdefault(k, []).append(m)
+        matched, unknown = [], []
+        for entry in self.untracked_plugins():
+            key = _norm(entry.name)
+            cands = index.get(key) or index.get(key.removeprefix("no")) or index.get("no" + key) or []
+            files = [entry] if entry.is_file() else [p for p in entry.rglob("*") if p.is_file()]
+            version = _guess_version(entry)
+            if cands:
+                mod = sorted(cands, key=lambda m: (not m.registry, m.source != "github", -m.stars))[0]
+                matched.append((entry, mod))
+            else:
+                name = re.sub(r"\.(dll|nobp)$", "", entry.name, flags=re.I)
+                mod = Mod(id=f"local:{entry.name.lower()}", owner="manual install", repo="",
+                          name=name.replace("_", " ").replace("-", " "), source="local",
+                          description=f"Found in your plugins folder: {entry.name}")
+                mod.category = categorize(mod)
+                unknown.append(entry)
+            rec = self.installed.get(mod.id)
+            if rec:  # a second folder/dll for the same mod
+                rec["files"] = list(dict.fromkeys(rec["files"] + [str(f) for f in files]))
+                continue
+            self.installed[mod.id] = {"version": version, "filename": entry.name,
+                                      "files": [str(f) for f in files], "installed_at": entry.stat().st_mtime,
+                                      "adopted": True, "mod": mod.to_dict()}
+        self.store.save()
+        return {"matched": matched, "unknown": unknown, "dropped": gone}
+
     # ---------------------------------------------------------------- install
     def install(self, mod: Mod, pkg: Package, progress=None) -> dict:
         game = self.settings.game_dir
@@ -212,7 +337,7 @@ class Library:
 
     def _place(self, mod: Mod, file: Path, game: Path) -> list[Path]:
         plugins = game / "BepInEx" / "plugins"
-        mod_folder = plugins / _safe_name(mod.repo)
+        mod_folder = plugins / _safe_name(mod.repo or mod.name)
         suffix = file.suffix.lower()
         if suffix not in (".zip", ".7z"):
             mod_folder.mkdir(parents=True, exist_ok=True)

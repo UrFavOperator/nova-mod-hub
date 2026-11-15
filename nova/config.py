@@ -141,6 +141,33 @@ def missions_dir(game_dir: Path | None) -> Path | None:
             / "AppData" / "LocalLow" / "Shockfront" / "NuclearOption" / "Missions")
 
 
+def steam_launch_options() -> str | None:
+    """Nuclear Option's Steam launch options for the most recently used Steam account (None = unknown)."""
+    found: list[tuple[float, str]] = []
+    for root in _steam_roots():
+        for cfg in (root / "userdata").glob("*/config/localconfig.vdf"):
+            try:
+                text = cfg.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            opts = ""
+            for m in re.finditer(r'"%s"\s*\{' % STEAM_APP_ID, text):
+                depth, i = 1, m.end()
+                while depth and i < len(text):  # walk to the matching brace
+                    depth += {"{": 1, "}": -1}.get(text[i], 0)
+                    i += 1
+                lo = re.search(r'"LaunchOptions"\s+"((?:[^"\\]|\\.)*)"', text[m.end():i])
+                if lo:
+                    opts = lo.group(1).replace('\\"', '"')
+                    break
+            found.append((cfg.stat().st_mtime, opts))
+    return max(found)[1] if found else None
+
+
+DEFAULT_PRIMARY = "#00f0ff"
+DEFAULT_ACCENT = "#ff2bd6"
+
+
 class Settings(JsonStore):
     def __init__(self):
         super().__init__("settings.json", {})
@@ -172,6 +199,19 @@ class Settings(JsonStore):
     @property
     def token(self) -> str:
         return self.data.get("github_token", "").strip()
+
+    @property
+    def nexus_key(self) -> str:
+        return self.data.get("nexus_api_key", "").strip()
+
+    @property
+    def theme_colors(self) -> tuple[str, str]:
+        t = self.data.get("theme") or {}
+        return t.get("primary") or DEFAULT_PRIMARY, t.get("accent") or DEFAULT_ACCENT
+
+    def set_theme_colors(self, primary: str, accent: str) -> None:
+        self.data["theme"] = {"primary": primary, "accent": accent}
+        self.save()
 
     @property
     def extra_queries(self) -> list[str]:

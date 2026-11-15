@@ -111,7 +111,11 @@ class ImageLoader(QObject):
     def thumb_url(self, mod: Mod) -> str:
         """Best card image: registry image, else first README image ("" = draw category art)."""
         if mod.image:
+            if "steamusercontent.com/ugc/" in mod.image and "?" not in mod.image:
+                return mod.image + "?imw=544&ima=fit"  # Steam resizes server-side
             return mod.image
+        if mod.source != "github":
+            return ""
         if mod.id in self.thumbs:
             return self.thumbs[mod.id]
         if mod.id not in self._thumb_pending:

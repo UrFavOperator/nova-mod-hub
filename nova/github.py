@@ -45,11 +45,15 @@ class GitHub:
         return self._dir / (hashlib.sha1(url.encode()).hexdigest() + ".bin")
 
     def get_bytes(self, url: str, ttl: float = 6 * HOUR, accept: str | None = None,
-                  api: bool = False) -> bytes:
-        path = self._cache_path(url + (accept or ""))
-        if path.exists() and time.time() - path.stat().st_mtime < ttl:
+                  api: bool = False, headers: dict | None = None, body: bytes | None = None,
+                  cache: bool = True) -> bytes:
+        path = self._cache_path(url + (accept or "") + (body or b"").decode("utf-8", "replace"))
+        if not cache:
+            path = self._dir / "nocache.tmp"
+            path.unlink(missing_ok=True)
+        elif path.exists() and time.time() - path.stat().st_mtime < ttl:
             return path.read_bytes()
-        headers = {"User-Agent": USER_AGENT}
+        headers = {"User-Agent": USER_AGENT, **(headers or {})}
         if accept:
             headers["Accept"] = accept
         if api:
@@ -57,7 +61,7 @@ class GitHub:
             headers["X-GitHub-Api-Version"] = "2022-11-28"
             if self.token:
                 headers["Authorization"] = f"Bearer {self.token}"
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(url, headers=headers, data=body)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = resp.read()
@@ -78,11 +82,23 @@ class GitHub:
             if path.exists():
                 return path.read_bytes()
             raise
-        path.write_bytes(data)
+        if cache:
+            path.write_bytes(data)
         return data
 
     def get_json(self, url: str, ttl: float = 6 * HOUR):
         return json.loads(self.get_bytes(url, ttl=ttl, api=url.startswith(API)))
+
+    def post_json(self, url: str, payload: dict, ttl: float = 6 * HOUR, form: bool = False):
+        """POST a JSON (or form-encoded) body; responses are cached like GETs."""
+        if form:
+            body = urllib.parse.urlencode(payload).encode()
+            ctype = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(payload, sort_keys=True).encode()
+            ctype = "application/json"
+        return json.loads(self.get_bytes(url, ttl=ttl, body=body,
+                                         headers={"Content-Type": ctype, "Accept": "application/json"}))
 
     # ------------------------------------------------------------ endpoints
     def search_repos(self, query: str, pages: int = 3, ttl: float = 6 * HOUR) -> list[dict]:
@@ -109,7 +125,7 @@ class GitHub:
 
     def releases(self, owner: str, repo: str) -> list[dict]:
         try:
-            return self.get_json(f"{API}/repos/{owner}/{repo}/releases?per_page=10", ttl=2 * HOUR)
+            return self.get_json(f"{API}/repos/{owner}/{repo}/releases?per_page=30", ttl=2 * HOUR)
         except NotFound:
             return []
 
@@ -126,6 +142,18 @@ class GitHub:
         return ""
 
     def download(self, url: str, dest: Path, progress=None) -> Path:
+        if url.startswith("file://") or Path(url).is_absolute():
+            src = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path)) \
+                if url.startswith("file://") else Path(url)
+            total = src.stat().st_size
+            with open(src, "rb") as fh, open(dest, "wb") as out:
+                done = 0
+                while chunk := fh.read(1024 * 1024):
+                    out.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+            return dest
         headers = {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"}
         if self.token and url.startswith(API):
             headers["Authorization"] = f"Bearer {self.token}"

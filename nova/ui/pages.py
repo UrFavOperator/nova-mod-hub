@@ -6,18 +6,20 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QTextBrowser,
-                               QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+                               QPushButton, QScrollArea, QTextBrowser, QWidget)
 
-from ..catalog import CATEGORIES, CATEGORY_LABEL, Mod, fetch_details
-from ..installer import pick_package
-from ..config import IS_WINDOWS
+from .. import sources as S
+from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
+from ..config import DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
+from ..installer import nexus_packages, pick_package, release_packages, source_package
 from . import theme as T
-from .widgets import CategoryBar, Gallery, ModGrid, glow, hbox, hline, label, vbox
+from .widgets import CategoryBar, ColorEditor, Gallery, ModGrid, glow, hbox, hline, label, vbox
 
 SORTS = [("stars", "MOST STARS"), ("updated", "RECENTLY UPDATED"), ("downloads", "MOST DOWNLOADS"),
          ("name", "NAME A-Z")]
+SOURCES = [("all", "ALL SOURCES"), ("github", "GITHUB"), ("nexus", "NEXUS MODS"), ("workshop", "STEAM WORKSHOP")]
 
 
 def open_path(path: Path | None):
@@ -41,7 +43,13 @@ def _elide(text: str, n: int = 60) -> str:
 
 
 class GridPage(QWidget):
-    """Header + search/sort + category chips + card grid over some list of mods."""
+    """Header + search/sort + category chips + card grid over some list of mods.
+
+    A page can also show live Steam Workshop results instead: return query arguments from
+    `remote_query()` and the grid pages through results as you scroll.
+    """
+
+    show_cats = True
 
     def __init__(self, ctx, title: str, empty_text: str):
         super().__init__()
@@ -64,33 +72,58 @@ class GridPage(QWidget):
         self.empty.hide()
         self.actions = hbox(spacing=8)
         self._debounce = QTimer(self, singleShot=True, interval=180, timeout=self.refresh)
-        self.search.textChanged.connect(lambda _: self._debounce.start())
+        self.search.textChanged.connect(self._typed)
         self.sort.currentIndexChanged.connect(lambda _: self.refresh())
         self.cats.changed.connect(lambda _: self.refresh())
         self.extra = vbox()
+        self.search_row = hbox(self.search, self.sort)
+        self.body = hbox(vbox(self.empty, self.grid, spacing=0), spacing=14)
         self.setLayout(vbox(
             hbox(vbox(self.title, self.subtitle, spacing=2), None, self.actions),
-            hbox(self.search, self.sort),
-            self.cats, self.extra, self.empty, self.grid,
+            self.search_row, self.cats, self.extra, self.body,
             margins=(28, 24, 20, 8), spacing=14))
+        self._remote_key = None
+        self._remote_page = 0
+        self._remote_total = 0
+        self._remote_ids: set[str] = set()
+        self._remote_loading = False
+        self.grid.verticalScrollBar().valueChanged.connect(self._maybe_more)
+
+    def _typed(self, _):
+        # live Workshop searches hit the network, so wait for a pause in typing
+        self._debounce.setInterval(650 if self.remote_query() is not None else 180)
+        self._debounce.start()
 
     def source(self) -> list[Mod]:
         raise NotImplementedError
 
+    def remote_query(self) -> dict | None:
+        """Keyword arguments for sources.workshop_query when showing live Workshop results."""
+        return None
+
+    def post_sort(self, mods: list[Mod]) -> list[Mod]:
+        return mods
+
     def refresh(self):
+        q = self.remote_query()
+        self.cats.setVisible(self.show_cats and q is None)
+        if q is not None:
+            self._remote_refresh(q)
+            return
+        self._remote_key = None
         mods = self.source()
         q = self.search.text().strip().lower()
         if q:
             terms = q.split()
             mods = [m for m in mods if all(t in " ".join(
                 [m.name, m.owner, m.repo, m.description, " ".join(m.authors), " ".join(m.tags),
-                 " ".join(m.topics), m.category]).lower() for t in terms)]
+                 " ".join(m.topics), m.category, m.aircraft, m.source]).lower() for t in terms)]
         counts = {"all": len(mods)}
         for m in mods:
             counts[m.category] = counts.get(m.category, 0) + 1
         self.cats.set_counts(counts)
         cat = self.cats.current()
-        if cat != "all":
+        if cat != "all" and self.show_cats:
             mods = [m for m in mods if m.category == cat]
         key = self.sort.currentData()
         if key == "stars":
@@ -101,27 +134,219 @@ class GridPage(QWidget):
             mods.sort(key=lambda m: (-m.downloads, -m.stars))
         else:
             mods.sort(key=lambda m: m.name.lower())
+        mods = self.post_sort(mods)
         self.grid.set_mods(mods)
         self.empty.setVisible(not mods)
         self.empty.setText(self.empty_text if not q else "// NO MATCHES FOR THAT SEARCH")
 
+    # ---------------------------------------------------------------- live Workshop paging
+    def _remote_refresh(self, q: dict):
+        key = repr(sorted(q.items()))
+        if key == self._remote_key:
+            self.grid.viewport().update()
+            return
+        self._remote_key = key
+        self._remote_page = self._remote_total = 0
+        self._remote_ids = set()
+        self.grid.set_mods([])
+        self.empty.setText("// QUERYING THE STEAM WORKSHOP ...")
+        self.empty.show()
+        self._remote_fetch()
+
+    def _remote_fetch(self):
+        if self._remote_loading or self._remote_key is None:
+            return
+        self._remote_loading = True
+        key, q, page = self._remote_key, self.remote_query() or {}, self._remote_page + 1
+        gh = self.ctx.gh
+
+        def done(res):
+            self._remote_loading = False
+            if key != self._remote_key:  # the query changed while this page was loading
+                if self._remote_key and self._remote_page == 0:
+                    self._remote_fetch()
+                return
+            mods, total = res
+            self._remote_page, self._remote_total = page, total
+            new = [self.ctx.apply_override(m) for m in mods if m.id not in self._remote_ids]
+            self._remote_ids |= {m.id for m in new}
+            self.grid.append_mods(new)
+            self.empty.setVisible(not self._remote_ids)
+            self.empty.setText("// NO WORKSHOP ITEMS MATCH")
+            self.on_remote_loaded(total)
+            QTimer.singleShot(50, lambda: self._maybe_more(self.grid.verticalScrollBar().value()))
+
+        def fail(err):
+            self._remote_loading = False
+            if key == self._remote_key:
+                self.empty.setText(f"// WORKSHOP UNAVAILABLE — {err}")
+                self.empty.show()
+
+        self.ctx.run(lambda: S.workshop_query(gh, page, **q), on_done=done, on_fail=fail)
+
+    def _maybe_more(self, value: int):
+        sb = self.grid.verticalScrollBar()
+        if (self._remote_key and not self._remote_loading and self._remote_page * 30 < self._remote_total
+                and value >= sb.maximum() - 700):
+            self._remote_fetch()
+
+    def on_remote_loaded(self, total: int):
+        pass
+
 
 class BrowsePage(GridPage):
     def __init__(self, ctx):
-        super().__init__(ctx, "MOD ARCHIVE", "// SCANNING GITHUB FOR NUCLEAR OPTION MODS ...")
-        self.rescan = button("⟳  RESCAN GITHUB", tip="Search GitHub again, ignoring the cache")
+        super().__init__(ctx, "MOD ARCHIVE", "// SCANNING GITHUB, NEXUS MODS AND THE STEAM WORKSHOP ...")
+        self.src = QComboBox()
+        for key, text in SOURCES:
+            self.src.addItem(text, key)
+        self.src.setFixedWidth(220)
+        self.src.setToolTip("STEAM WORKSHOP searches the whole Workshop live; liveries have their own tab.")
+        self.src.currentIndexChanged.connect(lambda _: self.refresh())
+        self.search_row.insertWidget(1, self.src)
+        self.rescan = button("⟳  RESCAN", tip="Search GitHub, Nexus Mods and the Workshop again, ignoring the cache")
         self.rescan.clicked.connect(lambda: ctx.rescan(force=True))
         self.actions.addWidget(self.rescan)
 
     def source(self):
-        return list(self.ctx.mods)
+        src = self.src.currentData()
+        return [m for m in self.ctx.mods if src == "all" or m.source == src]
+
+    def remote_query(self):
+        if self.src.currentData() != "workshop":
+            return None
+        return {"search": self.search.text().strip(), "excluded": (S.LIVERY_TAG,),
+                "sort": S.WORKSHOP_SORTS[self.sort.currentData()]}
+
+    def on_remote_loaded(self, total):
+        self.subtitle.setText(f"{total:,} Workshop items (missions and more)  ·  live from steamcommunity.com"
+                              f"  ·  liveries live in the LIVERIES tab")
 
     def refresh(self):
         super().refresh()
-        n = len(self.ctx.mods)
+        if self.remote_query() is not None:
+            return
+        n = {k: 0 for k, _ in SOURCES}
+        for m in self.ctx.mods:
+            n[m.source] = n.get(m.source, 0) + 1
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.ctx.scanned_at)) if self.ctx.scanned_at else "never"
-        self.subtitle.setText(f"{n} mods indexed from GitHub  ·  every repo shown, nothing filtered by policy"
-                              f"  ·  last scan {when}")
+        self.subtitle.setText(f"{len(self.ctx.mods)} mods indexed  ·  {n['github']} GitHub · {n['nexus']} Nexus · "
+                              f"{n['workshop']} top Workshop  ·  nothing filtered by policy  ·  last scan {when}")
+
+
+class LiveriesPage(GridPage):
+    """Workshop liveries grouped by the aircraft they paint."""
+
+    show_cats = False
+    MODES = [("browse", "BROWSE WORKSHOP"), ("installed", "INSTALLED"), ("favorites", "FAVORITES")]
+
+    def __init__(self, ctx):
+        super().__init__(ctx, "LIVERIES", "// NO LIVERIES HERE YET")
+        self.mode = "browse"
+        group = QButtonGroup(self)
+        self.mode_btns = {}
+        row = hbox(spacing=6)
+        for key, text in self.MODES:
+            b = QPushButton(text, objectName="chip", checkable=True, cursor=Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            group.addButton(b)
+            self.mode_btns[key] = b
+            row.addWidget(b)
+        row.addStretch(1)
+        self.mode_btns["browse"].setChecked(True)
+        self.extra.addLayout(row)
+        self.planes = QListWidget(objectName="planes")
+        self.planes.setFixedWidth(240)
+        self.planes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.planes.currentRowChanged.connect(lambda _: not self._filling and self.refresh())
+        self._filling = False
+        self._plane_rows: tuple = ()
+        self.body.insertWidget(0, self.planes)
+        folder = button("WORKSHOP FOLDER", tip="Where Steam keeps downloaded Workshop items")
+        folder.clicked.connect(lambda: open_path(next(iter(S.workshop_content_dirs()), None)))
+        again = button("⟳  REFRESH", tip="Re-read your Workshop subscriptions from disk")
+        again.clicked.connect(ctx.refresh_workshop)
+        self.actions.addWidget(folder)
+        self.actions.addWidget(again)
+
+    def set_mode(self, mode: str):
+        self.mode = mode
+        self.mode_btns[mode].setChecked(True)
+        self.empty_text = {"browse": "// NO LIVERIES FOUND",
+                           "installed": "// NO LIVERIES SUBSCRIBED — BROWSE THE WORKSHOP AND HIT SUBSCRIBE",
+                           "favorites": "// NO FAVORITE LIVERIES YET — HIT ♡ ON ANY LIVERY"}[mode]
+        self.refresh()
+
+    def plane(self) -> str:
+        item = self.planes.currentItem()
+        return item.data(Qt.UserRole) if item else ""
+
+    def local_liveries(self) -> list[Mod]:
+        if self.mode == "installed":
+            return self.ctx.workshop_mods("livery")
+        out = []
+        for mid, rec in self.ctx.library.favorites.items():
+            if rec["mod"].get("kind") == "livery":
+                out.append(Mod.from_dict(rec["mod"]))
+        return out
+
+    def source(self):
+        mods = self.local_liveries()
+        plane = self.plane()
+        return [m for m in mods if m.aircraft == plane] if plane else mods
+
+    def post_sort(self, mods):
+        if not self.plane():
+            mods.sort(key=lambda m: (m.aircraft or "~").lower())  # stable: keeps the chosen order per plane
+        return mods
+
+    def remote_query(self):
+        if self.mode != "browse":
+            return None
+        req = (S.LIVERY_TAG, self.plane()) if self.plane() else (S.LIVERY_TAG,)
+        return {"search": self.search.text().strip(), "required": req,
+                "sort": S.WORKSHOP_SORTS[self.sort.currentData()]}
+
+    def _fill_planes(self):
+        mine = self.ctx.workshop_mods("livery") + self.local_liveries()
+        if self.mode == "browse":
+            extra = sorted({m.aircraft for m in mine if m.aircraft} - set(S.WORKSHOP_AIRCRAFT), key=str.lower)
+            rows = [("", "ALL AIRCRAFT")] + [(a, a) for a in S.WORKSHOP_AIRCRAFT + extra]
+        else:
+            mods = self.local_liveries()
+            counts: dict[str, int] = {}
+            for m in mods:
+                counts[m.aircraft or "Unknown"] = counts.get(m.aircraft or "Unknown", 0) + 1
+            rows = [("", f"ALL AIRCRAFT   {len(mods)}")] + [(a, f"{a}   {n}") for a, n in
+                                                         sorted(counts.items(), key=lambda kv: kv[0].lower())]
+        if tuple(rows) == self._plane_rows:
+            return
+        current = self.plane()
+        self._filling = True
+        self.planes.clear()
+        for key, text in rows:
+            it = QListWidgetItem(text.upper())
+            it.setData(Qt.UserRole, key)
+            self.planes.addItem(it)
+        keys = [k for k, _ in rows]
+        self.planes.setCurrentRow(keys.index(current) if current in keys else 0)
+        self._plane_rows = tuple(rows)
+        self._filling = False
+
+    def on_remote_loaded(self, total):
+        plane = self.plane() or "every aircraft"
+        self.subtitle.setText(f"{total:,} Workshop liveries for {plane}  ·  subscribe in Steam, "
+                              f"NOVA picks them up automatically")
+
+    def refresh(self):
+        self._fill_planes()
+        super().refresh()
+        if self.mode != "browse":
+            inst = self.ctx.workshop_mods("livery")
+            planes = len({m.aircraft for m in inst})
+            favs = sum(1 for r in self.ctx.library.favorites.values() if r["mod"].get("kind") == "livery")
+            self.subtitle.setText(f"{len(inst)} liveries subscribed across {planes} aircraft  ·  {favs} favorites"
+                                  f"  ·  sorted by plane")
 
 
 class FavoritesPage(GridPage):
@@ -143,14 +368,16 @@ class FavoritesPage(GridPage):
 
 class LibraryPage(GridPage):
     def __init__(self, ctx):
-        super().__init__(ctx, "MY HANGAR", "// NOTHING INSTALLED THROUGH NOVA YET")
+        super().__init__(ctx, "MY HANGAR", "// NOTHING INSTALLED YET — TRY  SCAN PLUGINS FOLDER")
+        scan = button("SCAN PLUGINS FOLDER", tip="Find mods you installed by hand and track them here")
+        scan.clicked.connect(lambda: ctx.scan_plugins(report=True))
         b1 = button("PLUGINS FOLDER", tip="Open BepInEx/plugins")
         b1.clicked.connect(lambda: open_path(ctx.settings.plugins_dir))
         b2 = button("MISSIONS FOLDER", tip="Open the game's user mission folder")
         b2.clicked.connect(lambda: open_path(ctx.settings.missions_dir))
         self.check = button("CHECK UPDATES", "primary")
         self.check.clicked.connect(ctx.check_updates)
-        for b in (b1, b2, self.check):
+        for b in (scan, b1, b2, self.check):
             self.actions.addWidget(b)
         self.untracked = label("", "mono", wrap=True)
         self.untracked.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -160,25 +387,39 @@ class LibraryPage(GridPage):
         out = []
         for mid, rec in self.ctx.library.installed.items():
             out.append(self.ctx.mods_by_id.get(mid) or self.ctx.apply_override(Mod.from_dict(rec["mod"])))
-        return out
+        return out + self.ctx.workshop_mods("mission")
 
     def refresh(self):
         super().refresh()
         lib = self.ctx.library
         updates = sum(1 for mid in lib.installed if self.ctx.update_available(mid))
-        self.subtitle.setText(f"{len(lib.installed)} installed by NOVA  ·  "
+        missions = len(self.ctx.workshop_mods("mission"))
+        self.subtitle.setText(f"{len(lib.installed)} mods tracked  ·  {missions} Workshop missions  ·  "
                               f"{updates} update{'s' if updates != 1 else ''} available  ·  "
                               f"{_elide(str(self.ctx.settings.plugins_dir or 'game folder not set'))}")
         loose = lib.untracked_plugins()
         if loose:
             names = "   ".join(p.name for p in loose[:40])
-            self.untracked.setText(f"ALSO IN PLUGINS FOLDER (installed manually): {names}")
+            self.untracked.setText(f"NOT TRACKED YET (hit SCAN PLUGINS FOLDER): {names}")
             self.untracked.show()
         else:
             self.untracked.hide()
 
 
 # ------------------------------------------------------------------ detail
+
+_SOURCE_SITE = {"github": "GITHUB", "nexus": "NEXUS", "workshop": "WORKSHOP"}
+
+
+def profile_url(mod: Mod, name: str) -> str:
+    if mod.source == "github" and " " not in name.strip():
+        return f"https://github.com/{name.strip()}"
+    if mod.source == "nexus":
+        return f"https://www.nexusmods.com/profile/{name.strip()}"
+    if mod.source == "workshop" and mod.creator_id:
+        return f"https://steamcommunity.com/profiles/{mod.creator_id}"
+    return ""
+
 
 class DetailPage(QWidget):
     back = Signal()
@@ -188,6 +429,7 @@ class DetailPage(QWidget):
         self.ctx = ctx
         self.mod: Mod | None = None
         self.details: dict | None = None
+        self.packages: list = []
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -197,8 +439,9 @@ class DetailPage(QWidget):
     def show_mod(self, mod: Mod):
         self.mod = mod
         self.details = None
+        self.packages = []
         self._build()
-        self.ctx.run(fetch_details, self.ctx.gh, mod,
+        self.ctx.run(S.details, self.ctx.gh, mod,
                      on_done=lambda d, m=mod: self._on_details(m, d),
                      on_fail=lambda e: self.readme.setMarkdown(f"*Could not load details:* {e}"))
 
@@ -208,9 +451,14 @@ class DetailPage(QWidget):
             if self.details:
                 self._fill(self.details)
 
+    def selected_package(self):
+        i = self.versions.currentIndex()
+        return self.packages[i] if 0 <= i < len(self.packages) else None
+
     def _build(self):
         mod, ctx = self.mod, self.ctx
         lib = ctx.library
+        src = mod.source
         page = QWidget()
         back = button("◂  BACK")
         back.clicked.connect(self.back.emit)
@@ -219,14 +467,19 @@ class DetailPage(QWidget):
         self.gallery.set_urls([mod.image] if mod.image else [])
 
         cat_col = T.CATEGORY_COLORS.get(mod.category, T.CYAN)
-        cat = label(CATEGORY_LABEL.get(mod.category, ""), "badge")
+        cat = label(mod.aircraft.upper() if mod.aircraft else CATEGORY_LABEL.get(mod.category, ""), "badge")
         cat.setStyleSheet(f"color:{cat_col}; border-color:{cat_col};")
         badges = [cat]
-        if mod.registry:
-            badges.append(self._badge("NOMNOM REGISTRY", T.CYAN))
-        else:
-            badges.append(self._badge("UNREVIEWED", T.YELLOW,
-                                      "Not in any registry. Read the source before running DLL mods."))
+        if src in T.SOURCE_COLORS:
+            badges.append(self._badge(SOURCE_LABEL[src], T.SOURCE_COLORS[src]))
+        if src == "github":
+            if mod.registry:
+                badges.append(self._badge("NOMNOM REGISTRY", T.CYAN))
+            else:
+                badges.append(self._badge("UNREVIEWED", T.YELLOW,
+                                          "Not in any registry. Read the source before running DLL mods."))
+        if "Mod Required" in mod.tags:
+            badges.append(self._badge("MOD REQUIRED", T.YELLOW, "Needs a mod to work. Check the description."))
         if mod.ai_assisted:
             badges.append(self._badge("AI-ASSISTED", T.MAGENTA))
         if mod.archived:
@@ -234,70 +487,127 @@ class DetailPage(QWidget):
         if mod.license:
             badges.append(self._badge(mod.license, T.DIM))
         installed = lib.installed.get(mod.id)
-        if installed:
-            badges.append(self._badge(f"INSTALLED {installed.get('version', '')}", T.GREEN))
+        if src == "workshop" and lib.is_installed(mod.id):
+            badges.append(self._badge("SUBSCRIBED", T.GREEN))
+        elif installed:
+            badges.append(self._badge(f"INSTALLED {installed.get('version', '')}".strip(), T.GREEN))
+            if installed.get("adopted"):
+                badges.append(self._badge("FOUND IN PLUGINS", T.DIM, "NOVA found this in your plugins folder."))
 
         title = label(mod.name, "title", wrap=True)
         glow(title, T.CYAN, 30, 90)
-        author = label(f'<a style="color:{T.CYAN}; text-decoration:none" href="https://github.com/{mod.owner}">'
-                       f'@{mod.owner}</a> <span style="color:{T.DIM}">/ {mod.repo}</span>', "link")
+        where = {"github": f"/ {mod.repo}", "nexus": "on Nexus Mods", "workshop": "on the Steam Workshop",
+                 "local": "· installed by hand"}.get(src, "")
+        link = profile_url(mod, mod.owner)
+        who = (f'<a style="color:{T.CYAN}; text-decoration:none" href="{link}">@{mod.owner}</a>' if link
+               else f'<span style="color:{T.CYAN}">{mod.owner}</span>')
+        author = label(f'{who} <span style="color:{T.DIM}">{where}</span>', "link")
         author.setOpenExternalLinks(True)
         desc = label(mod.description or "No description provided by the author.", "", wrap=True)
         desc.setStyleSheet(f"font-size:15px; color:{T.TEXT};")
-        stats = label(f"★ {mod.stars} stars   " + (f"⬇ {mod.downloads:,} downloads   " if mod.downloads else "")
-                      + (f"updated {mod.updated_at[:10]}" if mod.updated_at else ""), "mono")
+        if src == "nexus":
+            bits = [f"♥ {mod.stars:,} endorsements", f"⬇ {mod.downloads:,} downloads"]
+            if mod.version:
+                bits.append(f"v{mod.version.lstrip('vV')}")
+        elif src == "workshop":
+            bits = [f"★ {mod.stars:,} favorites", f"⬇ {mod.downloads:,} subscribers"]
+        elif src == "local":
+            bits = []
+        else:
+            bits = [f"★ {mod.stars} stars"] + ([f"⬇ {mod.downloads:,} downloads"] if mod.downloads else [])
+        if mod.updated_at:
+            bits.append(f"updated {mod.updated_at[:10]}")
+        stats = label("   ".join(bits), "mono")
         stats.setStyleSheet(f"color:{T.YELLOW};")
 
         # actions
         self.install_btn = button("INSTALL", "primary")
         self.install_btn.setMinimumWidth(170)
         glow(self.install_btn, T.CYAN, 28, 140)
-        self.install_btn.clicked.connect(lambda: ctx.install(mod, self.details))
         acts = [self.install_btn]
-        if installed:
-            self.install_btn.setText("UPDATE" if ctx.update_available(mod.id) else "REINSTALL")
+        self.versions = QComboBox()
+        self.versions.setMinimumWidth(380)
+        self.versions.setToolTip("Pick which version to install")
+        self.versions.currentIndexChanged.connect(lambda _: self._show_pkg())
+        self.version_row = QWidget()
+        self.version_row.setLayout(hbox(label("VERSION", "specKey"), self.versions, None, spacing=10))
+        self.version_row.hide()
+        if src in ("github", "nexus"):
+            self.install_btn.clicked.connect(lambda: ctx.install(mod, self.details, self.selected_package()))
+            if src == "nexus":
+                ff = button("INSTALL FROM FILE…", tip="Already downloaded it? Pick the archive.")
+                ff.clicked.connect(lambda: ctx.install_from_file(mod, self.selected_package()))
+                acts.append(ff)
+        elif src == "workshop":
+            subbed = lib.is_installed(mod.id)
+            self.install_btn.setText("MANAGE IN STEAM" if subbed else "SUBSCRIBE IN STEAM")
+            self.install_btn.setToolTip("Opens this item in the Steam client. Steam downloads it once you "
+                                        "subscribe; NOVA notices automatically.")
+            self.install_btn.clicked.connect(lambda: ctx.open_in_steam(mod))
+        else:
+            self.install_btn.hide()
+        if installed and src != "workshop":
             un = button("UNINSTALL", "danger")
             un.clicked.connect(lambda: ctx.uninstall(mod))
             acts.append(un)
-        fav = button("♥  FAVORITED" if lib.is_favorite(mod.id) else "♡  FAVORITE", "fav")
-        fav.setCheckable(True)
-        fav.setChecked(lib.is_favorite(mod.id))
-        fav.clicked.connect(lambda: ctx.toggle_favorite(mod))
-        gh_btn = button("OPEN ON GITHUB  ↗")
-        gh_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mod.html_url)))
-        acts += [fav, gh_btn]
+            if installed.get("files"):
+                first = Path(installed["files"][0])
+                of = button("SHOW FILES")
+                of.clicked.connect(lambda: open_path(first.parent))
+                acts.append(of)
+        if src != "local":
+            fav = button("♥  FAVORITED" if lib.is_favorite(mod.id) else "♡  FAVORITE", "fav")
+            fav.setCheckable(True)
+            fav.setChecked(lib.is_favorite(mod.id))
+            fav.clicked.connect(lambda: ctx.toggle_favorite(mod))
+            site = button(f"OPEN ON {_SOURCE_SITE.get(src, 'WEB')}  ↗")
+            site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mod.html_url)))
+            acts += [fav, site]
         if mod.homepage:
             hp = button("HOMEPAGE  ↗")
             hp.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mod.homepage)))
             acts.append(hp)
-        recat = QComboBox()
-        for key, text in CATEGORIES[1:]:
-            recat.addItem(f"FILE UNDER: {text}", key)
-        recat.setCurrentIndex(max(0, [k for k, _ in CATEGORIES[1:]].index(mod.category)))
-        recat.setToolTip("Wrong category? Move this mod. Your choice is remembered.")
-        recat.currentIndexChanged.connect(lambda _: ctx.recategorize(mod, recat.currentData()))
-        acts += [None, recat]
+        cat_keys = [k for k, _ in CATEGORIES[1:]]
+        if mod.category in cat_keys:
+            recat = QComboBox()
+            for key, text in CATEGORIES[1:]:
+                recat.addItem(f"FILE UNDER: {text}", key)
+            recat.setCurrentIndex(cat_keys.index(mod.category))
+            recat.setToolTip("Wrong category? Move this mod. Your choice is remembered.")
+            recat.currentIndexChanged.connect(lambda _: ctx.recategorize(mod, recat.currentData()))
+            acts += [None, recat]
+        else:
+            acts.append(None)
 
-        self.pkg_info = label("// resolving release ...", "mono", wrap=True)
+        self.pkg_info = label({"workshop": "// Steam handles Workshop downloads — subscribe and it shows up in "
+                                           "NOVA within seconds.",
+                               "local": "// Not matched to any mod NOVA knows. You can still remove it here."}
+                              .get(src, "// resolving versions ..."), "mono", wrap=True)
 
         # credits
         credit_links = []
         for a in mod.authors:
-            if " " not in a.strip() and a.strip():
-                credit_links.append(f'<a style="color:{T.CYAN}; text-decoration:none" '
-                                    f'href="https://github.com/{a.strip()}">{a}</a>')
-            else:
-                credit_links.append(a)
+            url = profile_url(mod, a)
+            credit_links.append(f'<a style="color:{T.CYAN}; text-decoration:none" href="{url}">{a}</a>'
+                                if url else a)
         credits = label(" · ".join(credit_links) or mod.owner, "", wrap=True)
         credits.setOpenExternalLinks(True)
         credits.setStyleSheet("font-size:14px;")
-        source = label(f'<a style="color:{T.MAGENTA}" href="{mod.html_url}">{mod.html_url}</a>', "link", wrap=True)
-        source.setOpenExternalLinks(True)
+        rows = [label("CREDITS", "h2"), credits]
+        if mod.html_url:
+            source = label(f'<a style="color:{T.MAGENTA}" href="{mod.html_url}">{mod.html_url}</a>', "link",
+                           wrap=True)
+            source.setOpenExternalLinks(True)
+            rows += [label("ORIGINAL SOURCE", "h2"), source]
+        rows.append(label({"github": "All rights remain with the author(s). NOVA only links to and downloads "
+                                     "from their GitHub.",
+                           "nexus": "All rights remain with the author(s). Files come straight from Nexus Mods; "
+                                    "endorse the mod there if you like it.",
+                           "workshop": "All rights remain with the author(s). Downloads go through your Steam "
+                                       "subscription.",
+                           }.get(src, "Installed manually."), "sub", wrap=True))
         credit_panel = QFrame(objectName="panel")
-        credit_panel.setLayout(vbox(label("CREDITS", "h2"), credits, label("ORIGINAL SOURCE", "h2"), source,
-                                    label("All rights remain with the author(s). NOVA only links to and "
-                                          "downloads from their GitHub.", "sub", wrap=True),
-                                    margins=(18, 16, 18, 16), spacing=8))
+        credit_panel.setLayout(vbox(*rows, margins=(18, 16, 18, 16), spacing=8))
 
         self.specs_panel = QFrame(objectName="panel")
         self.specs_grid = QGridLayout()
@@ -308,16 +618,17 @@ class DetailPage(QWidget):
 
         self.readme = QTextBrowser()
         self.readme.setOpenExternalLinks(True)
-        self.readme.setMarkdown("*Loading README from GitHub ...*")
+        self.readme.setMarkdown("*Loading ...*")
         self.readme.document().setDefaultStyleSheet(
             f"a {{ color: {T.CYAN}; }} code {{ color: {T.YELLOW}; }} h1, h2, h3 {{ color: {T.TEXT}; }}")
         self.readme.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.readme.document().contentsChanged.connect(self._fit_readme)
         readme_panel = QFrame(objectName="panel")
-        readme_panel.setLayout(vbox(label("README", "h2"), self.readme, margins=(18, 16, 18, 16)))
+        readme_panel.setLayout(vbox(label("README" if src == "github" else "DESCRIPTION", "h2"), self.readme,
+                                    margins=(18, 16, 18, 16)))
 
         head = vbox(hbox(*badges, None, spacing=6), title, author, desc, stats, 6,
-                    hbox(*acts, spacing=8), self.pkg_info, spacing=8)
+                    hbox(*acts, spacing=8), self.version_row, self.pkg_info, spacing=8)
         right = vbox(credit_panel, self.specs_panel, None, spacing=14)
         body = hbox(vbox(readme_panel, None), right, spacing=14)
         body.setStretch(0, 3)
@@ -353,7 +664,10 @@ class DetailPage(QWidget):
     def _fill(self, d: dict):
         mod = self.mod
         self.gallery.set_urls(d["images"])
-        self.readme.setMarkdown(d["readme"] or "*This repository has no README.*")
+        if "readme_html" in d:
+            self.readme.setHtml(d["readme_html"] or "<i>No description.</i>")
+        else:
+            self.readme.setMarkdown(d["readme"] or "*This repository has no README.*")
         self._fit_readme()
         # specs
         while self.specs_grid.count():
@@ -366,21 +680,67 @@ class DetailPage(QWidget):
                                 margins=(12, 8, 12, 8), spacing=2))
             self.specs_grid.addWidget(tile, i // 2, i % 2)
         self.specs_panel.setVisible(bool(d["specs"]))
-        # package
-        pkg = pick_package(mod, d["releases"])
-        if pkg:
-            req = ""
-            if pkg.requires:
-                names = [self.ctx.registry_name(r) for r in pkg.requires]
-                req = f"   ·   requires: {', '.join(names)}"
-            self.pkg_info.setText(f"PACKAGE  {pkg.filename}   ·   {pkg.version or 'latest'}   ·   {pkg.note}"
-                                  f"{'   ·   sha256 verified' if pkg.sha256 else ''}{req}")
+        # versions
+        if mod.source == "github":
+            self.packages = release_packages(mod, d["releases"]) + [source_package(mod)]
+            default = pick_package(mod, d["releases"])
+        elif mod.source == "nexus":
+            self.packages = nexus_packages(d.get("files", []))
+            default = self.packages[0] if self.packages else None
         else:
+            return
+        self.versions.blockSignals(True)
+        self.versions.clear()
+        for pkg in self.packages:
+            self.versions.addItem(pkg.label)
+        rec = self.ctx.library.installed.get(mod.id)
+        self.default_pkg = default
+        idx = self.packages.index(default) if default in self.packages else 0
+        self.versions.setCurrentIndex(idx)
+        self.versions.blockSignals(False)
+        self.version_row.setVisible(bool(self.packages))
+        if not self.packages:
+            self.install_btn.setEnabled(False)
+            self.pkg_info.setText("NO DOWNLOADABLE FILES LISTED")
+            self.pkg_info.setStyleSheet(f"color:{T.YELLOW};")
+            return
+        if mod.source == "github" and len(self.packages) == 1:
             msg = "NO RELEASE PUBLISHED — install will use a snapshot of the repository"
             if d.get("release_error"):
-                msg = f"COULD NOT READ RELEASES ({d['release_error']})"
-            self.pkg_info.setText(msg)
+                msg = f"COULD NOT READ RELEASES ({d['release_error']}) — only the repository snapshot is listed"
             self.pkg_info.setStyleSheet(f"color:{T.YELLOW};")
+            self.pkg_info.setText(msg)
+            self._set_install_text(rec, self.packages[0])
+            return
+        self._show_pkg()
+
+    def _set_install_text(self, rec, pkg):
+        if not rec:
+            self.install_btn.setText("INSTALL")
+        elif (rec.get("version") or "").lstrip("vV") == (pkg.version or "").lstrip("vV") and rec.get("version"):
+            self.install_btn.setText("REINSTALL")
+        elif pkg == getattr(self, "default_pkg", None):
+            self.install_btn.setText(f"UPDATE TO {pkg.version or 'LATEST'}".upper())
+        else:
+            self.install_btn.setText(f"SWITCH TO {pkg.version or 'THIS'}".upper())
+
+    def _show_pkg(self):
+        pkg = self.selected_package()
+        if pkg is None:
+            return
+        rec = self.ctx.library.installed.get(self.mod.id)
+        self._set_install_text(rec, pkg)
+        req = ""
+        if pkg.requires:
+            req = f"   ·   requires: {', '.join(self.ctx.registry_name(r) for r in pkg.requires)}"
+        size = f"   ·   {pkg.size / 1048576:.1f} MB" if pkg.size else ""
+        how = ""
+        if self.mod.source == "nexus":
+            how = ("   ·   one-click if your Nexus key is Premium" if self.ctx.settings.nexus_key
+                   else "   ·   downloads through nexusmods.com, then NOVA installs it")
+        self.pkg_info.setStyleSheet(f"color:{T.YELLOW};" if pkg.from_source or pkg.note == "pre-release" else "")
+        self.pkg_info.setText(f"PACKAGE  {pkg.filename}{size}   ·   {pkg.note}"
+                              f"{'   ·   sha256 verified' if pkg.sha256 else ''}{req}{how}")
 
 
 # ------------------------------------------------------------------ settings
@@ -398,6 +758,25 @@ class SettingsPage(QWidget):
         self.missions = QLineEdit(s.data.get("missions_dir", ""), placeholderText=str(s.missions_dir or "auto"))
         self.token = QLineEdit(s.token, placeholderText="optional — raises GitHub limit from 60 to 5000 requests/hour")
         self.token.setEchoMode(QLineEdit.Password)
+        self.nexus = QLineEdit(s.nexus_key, placeholderText="optional — nexusmods.com → Settings → API Keys")
+        self.nexus.setEchoMode(QLineEdit.Password)
+        primary, accent = s.theme_colors
+        self.primary = ColorEditor("PRIMARY", primary)
+        self.accent = ColorEditor("ACCENT", accent)
+        self._theme_timer = QTimer(self, singleShot=True, interval=120, timeout=self._apply_theme)
+        self.primary.changed.connect(lambda _: self._theme_timer.start())
+        self.accent.changed.connect(lambda _: self._theme_timer.start())
+        reset = button("RESET COLORS")
+        reset.clicked.connect(self._reset_theme)
+        presets = [("NEON", DEFAULT_PRIMARY, DEFAULT_ACCENT), ("TOXIC", "#b6ff00", "#00ffa3"),
+                   ("SUNSET", "#ff9e2c", "#ff2b6a"), ("ICE", "#7fdcff", "#a98bff"), ("BLOOD", "#ff3b3b", "#ffb000")]
+        preset_btns = []
+        for name, a, b in presets:
+            pb = button(name, "chip", f"{a} / {b}")
+            pb.setStyleSheet(f"QPushButton#chip {{ border-color: {a}; color: {a}; }}")
+            pb.clicked.connect(lambda _=False, a=a, b=b: self._preset(a, b))
+            preset_btns.append(pb)
+        self.launch_lbl = label("", "mono", wrap=True)
         self.queries = QPlainTextEdit("\n".join(s.extra_queries))
         self.queries.setPlaceholderText('one GitHub search per line, e.g.  "nuclear option" livery')
         self.queries.setFixedHeight(90)
@@ -435,9 +814,15 @@ class SettingsPage(QWidget):
             label("SETTINGS", "h1"),
             section("GAME INSTALL", hbox(self.game, browse, detect),
                     label("Missions folder (leave blank to auto-detect)", "sub"), self.missions),
-            section("MOD LOADER", self.bep, hbox(self.bep_btn, None), proton_lbl),
+            section("MOD LOADER", self.bep, hbox(self.bep_btn, None), proton_lbl, self.launch_lbl),
+            section("APPEARANCE", label("The two main theme colors. Changes apply instantly and are saved.", "sub"),
+                    hbox(self.primary, self.accent, spacing=14), hbox(*preset_btns, None, reset, spacing=6)),
             section("GITHUB", label("Personal access token (no scopes needed)", "sub"), self.token,
                     label("Extra search queries", "sub"), self.queries, self.registry, self.warn),
+            section("NEXUS MODS", label("Personal API key. With a Premium account NOVA installs Nexus files in one "
+                                        "click; without one NOVA opens the file page, you press Manual Download, "
+                                        "and NOVA installs it as soon as it lands in your Downloads folder.",
+                                        "sub", wrap=True), self.nexus),
             hbox(save, clear, data, None),
             None, margins=(28, 24, 28, 28), spacing=16))
         scroll = QScrollArea()
@@ -446,8 +831,30 @@ class SettingsPage(QWidget):
         self.setLayout(vbox(scroll))
         self.refresh()
 
+    def _apply_theme(self):
+        self.ctx.apply_theme(self.primary.color(), self.accent.color())
+
+    def _preset(self, a: str, b: str):
+        self.primary.set_color(a, emit=False)
+        self.accent.set_color(b, emit=False)
+        self._apply_theme()
+
+    def _reset_theme(self):
+        self._preset(DEFAULT_PRIMARY, DEFAULT_ACCENT)
+
     def refresh(self):
         s = self.ctx.settings
+        if not IS_WINDOWS and s.bepinex_installed():
+            opts = steam_launch_options()
+            if opts is None:
+                self.launch_lbl.setText("Couldn't read your Steam launch options.")
+            elif "winhttp" in opts:
+                self.launch_lbl.setText(f"✔ Steam launch options OK: {opts}")
+                self.launch_lbl.setStyleSheet(f"color:{T.GREEN};")
+            else:
+                self.launch_lbl.setText(f"✖ Launch options don't load BepInEx yet: {opts or '(empty)'}")
+                self.launch_lbl.setStyleSheet(f"color:{T.RED};")
+        self.launch_lbl.setVisible(bool(self.launch_lbl.text()))
         if not s.game_dir:
             self.bep.setText("Game folder not set.")
         elif s.bepinex_installed():
@@ -479,6 +886,7 @@ class SettingsPage(QWidget):
         s.data["game_dir"] = g
         s.data["missions_dir"] = self.missions.text().strip()
         s.data["github_token"] = self.token.text().strip()
+        s.data["nexus_api_key"] = self.nexus.text().strip()
         s.data["extra_queries"] = [q.strip() for q in self.queries.toPlainText().splitlines() if q.strip()]
         s.data["use_registry"] = self.registry.isChecked()
         s.data["warn_unreviewed"] = self.warn.isChecked()

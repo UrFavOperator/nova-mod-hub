@@ -22,7 +22,33 @@ CATEGORY_COLORS = {
     "sandbox": "#ff9f1c",
     "toys": "#ff2bd6",
     "tools": "#7d8bff",
+    "liveries": "#ffb3f0",
 }
+
+
+SOURCE_COLORS = {"nexus": "#f7a440", "workshop": "#66c0f4", "local": DIM}
+
+
+def set_colors(primary: str, accent: str) -> None:
+    """Swap the two theme colours (CYAN = primary, MAGENTA = accent) everywhere they're read."""
+    global CYAN, MAGENTA
+    CYAN, MAGENTA = QColor(primary).name(), QColor(accent).name()
+
+
+def rgba(hex_: str, a: float) -> str:
+    c = QColor(hex_)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{a})"
+
+
+def lighter(hex_: str) -> str:
+    return QColor(hex_).lighter(135).name()
+
+
+def on(hex_: str) -> str:
+    """Readable text colour on top of a filled `hex_` background."""
+    c = QColor(hex_)
+    lum = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF()
+    return "#04121a" if lum > 0.45 else "#ffffff"
 
 
 def qcolor(hex_: str, alpha: int = 255) -> QColor:
@@ -53,9 +79,9 @@ QPushButton#nav {{
     text-align: left; padding: 12px 18px; border: none; border-left: 3px solid transparent;
     font-size: 13px; font-weight: 600; letter-spacing: 3px; color: {DIM}; background: transparent;
 }}
-QPushButton#nav:hover {{ color: {TEXT}; background: rgba(0,240,255,0.06); }}
+QPushButton#nav:hover {{ color: {TEXT}; background: {rgba(CYAN, 0.06)}; }}
 QPushButton#nav:checked {{ color: {CYAN}; border-left: 3px solid {CYAN};
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(0,240,255,0.18), stop:1 rgba(0,240,255,0)); }}
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {rgba(CYAN, 0.18)}, stop:1 {rgba(CYAN, 0)}); }}
 QLabel#sideStatus {{ color: {DIM}; font-family: "{mono}"; font-size: 11px; }}
 
 /* ---- headings ---- */
@@ -76,7 +102,7 @@ QComboBox::drop-down {{ border: none; width: 26px; }}
 QComboBox::down-arrow {{ image: none; border-left: 5px solid transparent; border-right: 5px solid transparent;
     border-top: 6px solid {CYAN}; margin-right: 10px; }}
 QComboBox QAbstractItemView {{ background: {PANEL_2}; border: 1px solid {CYAN};
-    selection-background-color: rgba(0,240,255,0.25); padding: 4px; }}
+    selection-background-color: {rgba(CYAN, 0.25)}; padding: 4px; }}
 QCheckBox {{ spacing: 10px; font-size: 13px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {CYAN}; background: {PANEL}; }}
 QCheckBox::indicator:checked {{ background: {CYAN}; }}
@@ -87,21 +113,21 @@ QPushButton {{
     font-weight: 700; letter-spacing: 2px;
 }}
 QPushButton:hover {{ border-color: {CYAN}; color: {CYAN}; }}
-QPushButton:pressed {{ background: rgba(0,240,255,0.15); }}
+QPushButton:pressed {{ background: {rgba(CYAN, 0.15)}; }}
 QPushButton:disabled {{ color: #4a4766; border-color: #1d1a33; }}
-QPushButton#primary {{ background: {CYAN}; color: #04121a; border: 1px solid {CYAN}; }}
-QPushButton#primary:hover {{ background: #6ff7ff; color: #04121a; }}
+QPushButton#primary {{ background: {CYAN}; color: {on(CYAN)}; border: 1px solid {CYAN}; }}
+QPushButton#primary:hover {{ background: {lighter(CYAN)}; color: {on(CYAN)}; }}
 QPushButton#danger {{ color: {RED}; border-color: rgba(255,56,96,0.6); }}
 QPushButton#danger:hover {{ background: rgba(255,56,96,0.15); color: #ff7894; border-color: {RED}; }}
-QPushButton#fav {{ color: {MAGENTA}; border-color: rgba(255,43,214,0.5); }}
-QPushButton#fav:hover {{ background: rgba(255,43,214,0.12); border-color: {MAGENTA}; }}
-QPushButton#fav:checked {{ background: {MAGENTA}; color: #1a0016; border-color: {MAGENTA}; }}
+QPushButton#fav {{ color: {MAGENTA}; border-color: {rgba(MAGENTA, 0.5)}; }}
+QPushButton#fav:hover {{ background: {rgba(MAGENTA, 0.12)}; border-color: {MAGENTA}; }}
+QPushButton#fav:checked {{ background: {MAGENTA}; color: {on(MAGENTA)}; border-color: {MAGENTA}; }}
 QPushButton#chip {{
     padding: 6px 10px; font-size: 11px; letter-spacing: 2px; color: {DIM}; background: transparent;
     border: 1px solid {LINE};
 }}
 QPushButton#chip:hover {{ color: {TEXT}; border-color: {MAGENTA}; }}
-QPushButton#chip:checked {{ color: #1a0016; background: {MAGENTA}; border-color: {MAGENTA}; }}
+QPushButton#chip:checked {{ color: {on(MAGENTA)}; background: {MAGENTA}; border-color: {MAGENTA}; }}
 
 /* ---- panels ---- */
 QFrame#panel {{ background: rgba(14,12,25,0.85); border: 1px solid {LINE}; }}
@@ -134,5 +160,26 @@ QMessageBox, QDialog {{ background: {PANEL}; }}
 QMessageBox QLabel {{ font-size: 13px; }}
 QMenu {{ background: {PANEL_2}; border: 1px solid {CYAN}; padding: 4px; }}
 QMenu::item {{ padding: 6px 20px; font-family: "{mono}"; }}
-QMenu::item:selected {{ background: rgba(0,240,255,0.2); color: {CYAN}; }}
+QMenu::item:selected {{ background: {rgba(CYAN, 0.2)}; color: {CYAN}; }}
+
+/* ---- sliders (theme colour editor) ---- */
+QSlider::groove:horizontal {{ height: 4px; background: {LINE}; }}
+QSlider::sub-page:horizontal {{ background: {CYAN}; }}
+QSlider::handle:horizontal {{ width: 12px; margin: -6px 0; background: {TEXT}; border: 1px solid {BG}; }}
+
+/* ---- launch button / plane list ---- */
+QPushButton#launch {{
+    margin: 0 14px; padding: 14px 12px; font-size: 14px; letter-spacing: 4px; color: {on(CYAN)};
+    border: 1px solid {CYAN};
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {CYAN}, stop:1 {MAGENTA});
+}}
+QPushButton#launch:hover {{ color: {on(CYAN)}; border-color: {TEXT};
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {lighter(CYAN)}, stop:1 {lighter(MAGENTA)}); }}
+QPushButton#launch:disabled {{ background: {PANEL_2}; color: {DIM}; border-color: {LINE}; }}
+QListWidget#planes {{ background: rgba(14,12,25,0.85); border: 1px solid {LINE}; padding: 4px;
+    font-family: "{mono}"; font-size: 12px; }}
+QListWidget#planes::item {{ padding: 8px 10px; color: {DIM}; border-left: 2px solid transparent; }}
+QListWidget#planes::item:hover {{ color: {TEXT}; background: {rgba(CYAN, 0.06)}; }}
+QListWidget#planes::item:selected {{ color: {CYAN}; border-left: 2px solid {CYAN};
+    background: {rgba(CYAN, 0.14)}; }}
 """

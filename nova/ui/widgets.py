@@ -9,15 +9,16 @@ from PySide6.QtCore import (QAbstractListModel, QEasingCurve, QEvent, QModelInde
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGraphicsDropShadowEffect,
-                               QGraphicsOpacityEffect, QHBoxLayout, QLabel, QListView, QPushButton,
-                               QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
-                               QWidget)
+                               QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListView,
+                               QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from ..catalog import CATEGORIES, CATEGORY_LABEL, Mod
+from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
 from . import theme as T
 
 
-def glow(widget: QWidget, color: str = T.CYAN, radius: int = 24, alpha: int = 160) -> QGraphicsDropShadowEffect:
+def glow(widget: QWidget, color: str | None = None, radius: int = 24, alpha: int = 160) -> QGraphicsDropShadowEffect:
+    color = color or T.CYAN
     eff = QGraphicsDropShadowEffect(widget)
     eff.setBlurRadius(radius)
     eff.setOffset(0, 0)
@@ -139,6 +140,14 @@ class ModListModel(QAbstractListModel):
         self.mods = list(mods)
         self.endResetModel()
 
+    def append(self, mods: list[Mod]):
+        if not mods:
+            return
+        n = len(self.mods)
+        self.beginInsertRows(QModelIndex(), n, n + len(mods) - 1)
+        self.mods.extend(mods)
+        self.endInsertRows()
+
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.mods)
 
@@ -254,7 +263,8 @@ class CardDelegate(QStyledItemDelegate):
 
         # category tag
         p.setFont(mono)
-        label = CATEGORY_LABEL.get(mod.category, mod.category.upper())
+        label = mod.aircraft.upper() if mod.aircraft else CATEGORY_LABEL.get(mod.category, mod.category.upper())
+        label = QFontMetrics(mono).elidedText(label, Qt.ElideRight, int(r.width()) - 110)
         tw = QFontMetrics(mono).horizontalAdvance(label) + 16
         tag = QRectF(r.left() + cut + 4, r.top() + 12, tw, 20)
         p.fillRect(tag, QColor(7, 6, 13, 210))
@@ -275,8 +285,10 @@ class CardDelegate(QStyledItemDelegate):
 
         # status badges along the image's bottom edge
         badges = []
+        if mod.source in T.SOURCE_COLORS:
+            badges.append((SOURCE_LABEL[mod.source], T.SOURCE_COLORS[mod.source]))
         if self.ctx.library.is_installed(mod.id):
-            badges.append(("INSTALLED", T.GREEN))
+            badges.append(("SUBSCRIBED" if mod.source == "workshop" else "INSTALLED", T.GREEN))
         if mod.registry:
             badges.append(("REGISTRY", T.CYAN))
         if mod.archived:
@@ -387,6 +399,10 @@ class ModGrid(QListView):
     def set_mods(self, mods):
         self._amount.clear()
         self.model_.set_mods(mods)
+
+    def append_mods(self, mods):
+        """Add cards at the end without resetting the scroll position (infinite scroll)."""
+        self.model_.append(mods)
 
     def hover_amount(self, row: int) -> float:
         return self._amount.get(row, 0.0)
@@ -614,6 +630,84 @@ class Gallery(QWidget):
         p.setClipping(False)
         p.setPen(QPen(T.qcolor(T.LINE), 1))
         p.drawPath(shape)
+
+
+# ------------------------------------------------------------------ colour editor
+
+class ColorEditor(QFrame):
+    """Swatch + R/G/B sliders + hex field, all kept in sync."""
+
+    changed = Signal(str)  # "#rrggbb"
+
+    _CHANNELS = (("R", "#ff3860"), ("G", "#39ff88"), ("B", "#3d8bff"))
+
+    def __init__(self, title: str, color: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("panel")
+        self._sync = False
+        self.swatch = QFrame()
+        self.swatch.setFixedSize(56, 56)
+        self.hex = QLineEdit()
+        self.hex.setMaxLength(7)
+        self.hex.setFixedWidth(120)
+        self.hex.setPlaceholderText("#rrggbb")
+        self.hex.editingFinished.connect(self._from_hex)
+        self.hex.textEdited.connect(lambda t: len(t.lstrip("#")) == 6 and self._from_hex())
+        self.sliders: list[QSlider] = []
+        self.values: list[QLabel] = []
+        rows = []
+        for name, col in self._CHANNELS:
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(0, 255)
+            sl.setStyleSheet(f"QSlider::sub-page:horizontal {{ background: {col}; }}")
+            sl.valueChanged.connect(self._from_sliders)
+            val = label("0", "mono")
+            val.setFixedWidth(34)
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            tag = label(name, "specKey")
+            tag.setFixedWidth(14)
+            self.sliders.append(sl)
+            self.values.append(val)
+            rows.append(hbox(tag, sl, val, spacing=10))
+        head = hbox(self.swatch, vbox(label(title, "h2"), hbox(label("HEX", "specKey"), self.hex, None),
+                                      spacing=6), None, spacing=14)
+        self.setLayout(vbox(head, *rows, margins=(16, 14, 16, 14), spacing=8))
+        self.set_color(color, emit=False)
+
+    def color(self) -> str:
+        return QColor(*[s.value() for s in self.sliders]).name()
+
+    def set_color(self, color: str, emit: bool = True):
+        c = QColor(color)
+        if not c.isValid():
+            return
+        self._sync = True
+        for sl, v in zip(self.sliders, (c.red(), c.green(), c.blue())):
+            sl.setValue(v)
+        self._sync = False
+        self._show(emit)
+
+    def _from_sliders(self):
+        if not self._sync:
+            self._show(True)
+
+    def _from_hex(self):
+        t = self.hex.text().strip()
+        t = t if t.startswith("#") else "#" + t
+        if QColor.isValidColorName(t) and len(t) == 7:
+            self.set_color(t)
+        else:
+            self.hex.setText(self.color())
+
+    def _show(self, emit: bool):
+        col = self.color()
+        for sl, val in zip(self.sliders, self.values):
+            val.setText(str(sl.value()))
+        if self.hex.text().lower() != col:
+            self.hex.setText(col)
+        self.swatch.setStyleSheet(f"background: {col}; border: 1px solid {T.LINE};")
+        if emit:
+            self.changed.emit(col)
 
 
 # ------------------------------------------------------------------ pages

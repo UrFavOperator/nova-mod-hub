@@ -10,8 +10,13 @@ from .config import APP_TITLE
 
 def configure(app: QApplication) -> tuple[str, str]:
     """Apply style, palette and icon; returns the (display, mono) font families."""
+    from .config import JsonStore
     from .ui import theme
     from .ui.icon import make_icon
+
+    saved = JsonStore("settings.json").data.get("theme") or {}
+    if saved.get("primary") and saved.get("accent"):
+        theme.set_colors(saved["primary"], saved["accent"])
 
     app.setApplicationName("NOVA")
     app.setApplicationDisplayName(APP_TITLE)

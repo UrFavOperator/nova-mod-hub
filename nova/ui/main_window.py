@@ -3,20 +3,26 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import time
+import urllib.parse
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QLabel, QMainWindow, QMessageBox,
-                               QProgressBar, QPushButton, QWidget)
+from PySide6.QtCore import QFileSystemWatcher, QProcess, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QLabel,
+                               QMainWindow, QMessageBox, QProgressBar, QPushButton, QWidget)
 
 from .. import catalog
+from .. import sources as S
 from ..catalog import Mod
-from ..config import APP_TITLE, IS_WINDOWS, Settings, cache_dir, data_dir
+from ..config import (APP_TITLE, GAME_EXE, IS_WINDOWS, STEAM_APP_ID, Settings, cache_dir, data_dir,
+                      steam_launch_options)
 from ..github import GitHub
-from ..installer import BEPINEX_ID, InstallError, Library, pick_package, source_package
+from ..installer import BEPINEX_ID, InstallError, Library, Package, pick_package, source_package
 from . import theme as T
-from .pages import BrowsePage, DetailPage, FavoritesPage, LibraryPage, SettingsPage
+from .icon import make_icon
+from .pages import BrowsePage, DetailPage, FavoritesPage, LibraryPage, LiveriesPage, SettingsPage
 from .widgets import CyberBackground, FadeStack, Logo, hbox, label, vbox
 from .workers import ImageLoader, run_task
 
@@ -38,7 +44,9 @@ class MainWindow(QMainWindow):
         self.scanned_at = 0.0
         self.scanning = False
         self.busy = False
-        self.latest_versions: dict[str, str] = {}  # mod id -> newest version seen on GitHub
+        self.latest_versions: dict[str, str] = {}  # mod id -> newest version seen on GitHub / Nexus
+        self.workshop_meta: dict[str, Mod] = {}  # Workshop item id -> metadata for subscribed items
+        self._watching_download = None
 
         self.setWindowTitle(APP_TITLE)
         self.resize(1440, 900)
@@ -53,7 +61,7 @@ class MainWindow(QMainWindow):
         self.nav_group = QButtonGroup(self)
         self.nav: dict[str, QPushButton] = {}
         nav_lay = vbox(Logo(display_font), 10, spacing=2)
-        for key, text in (("browse", "⌖  BROWSE"), ("library", "▣  MY HANGAR"),
+        for key, text in (("browse", "⌖  BROWSE"), ("liveries", "✈  LIVERIES"), ("library", "▣  MY HANGAR"),
                           ("favorites", "♥  FAVORITES"), ("settings", "⚙  SETTINGS")):
             b = QPushButton(text, objectName="nav", checkable=True, cursor=Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=key: self.go(k))
@@ -61,6 +69,11 @@ class MainWindow(QMainWindow):
             self.nav[key] = b
             nav_lay.addWidget(b)
         nav_lay.addStretch(1)
+        self.launch_btn = QPushButton("▶  LAUNCH GAME", objectName="launch", cursor=Qt.PointingHandCursor)
+        self.launch_btn.setToolTip("Start Nuclear Option through Steam")
+        self.launch_btn.clicked.connect(self.launch_game)
+        nav_lay.addWidget(self.launch_btn)
+        nav_lay.addSpacing(14)
         self.side_status = label("", "sideStatus", wrap=True)
         nav_lay.addWidget(self.side_status)
         nav_lay.setContentsMargins(0, 8, 0, 16)
@@ -70,14 +83,15 @@ class MainWindow(QMainWindow):
         # pages
         self.stack = FadeStack()
         self.browse = BrowsePage(self)
+        self.liveries = LiveriesPage(self)
         self.library_page = LibraryPage(self)
         self.favorites = FavoritesPage(self)
         self.settings_page = SettingsPage(self)
         self.detail = DetailPage(self)
         self.detail.back.connect(self.go_back)
-        for w in (self.browse, self.library_page, self.favorites, self.settings_page, self.detail):
+        for w in (self.browse, self.liveries, self.library_page, self.favorites, self.settings_page, self.detail):
             self.stack.addWidget(w)
-        self.pages = {"browse": self.browse, "library": self.library_page,
+        self.pages = {"browse": self.browse, "liveries": self.liveries, "library": self.library_page,
                       "favorites": self.favorites, "settings": self.settings_page}
         self._last_page = "browse"
 
@@ -100,8 +114,17 @@ class MainWindow(QMainWindow):
         self.images.thumb_resolved.connect(lambda _mid: self._repaint_grids())
         self._repaint_timer = QTimer(self, singleShot=True, interval=60, timeout=self._repaint_now)
 
+        # Steam writes subscribed Workshop items here; follow it so (un)subscribing shows up live
+        self.ws_watch = QFileSystemWatcher(self)
+        self._ws_timer = QTimer(self, singleShot=True, interval=1500, timeout=self.refresh_workshop)
+        self.ws_watch.directoryChanged.connect(lambda _: self._ws_timer.start())
+        self._watch_workshop()
+
         self.nav["browse"].setChecked(True)
         self._load_cached_catalog()
+        if self.settings.plugins_dir and self.settings.plugins_dir.is_dir():
+            self.library.scan_plugins(self.mods)
+        self._fetch_workshop_meta()
         self.refresh_all()
         self._update_side_status()
         if not self.mods or time.time() - self.scanned_at > STALE_AFTER:
@@ -126,15 +149,15 @@ class MainWindow(QMainWindow):
             self._repaint_timer.start()
 
     def _repaint_now(self):
-        for page in (self.browse, self.library_page, self.favorites):
+        for page in (self.browse, self.liveries, self.library_page, self.favorites):
             page.grid.viewport().update()
 
     def _update_side_status(self):
         s = self.settings
         game = "✔ GAME FOUND" if s.game_dir and s.game_dir.exists() else "✖ GAME NOT SET"
         bep = "✔ BEPINEX" if s.bepinex_installed() else "✖ NO BEPINEX"
-        self.side_status.setText(f"{game}\n{bep}\n{len(self.library.installed)} INSTALLED · "
-                                 f"{len(self.library.favorites)} FAVORITES")
+        self.side_status.setText(f"{game}\n{bep}\n{len(self.library.installed)} MODS · "
+                                 f"{len(self.library.workshop)} WORKSHOP\n{len(self.library.favorites)} FAVORITES")
 
     def apply_override(self, mod: Mod) -> Mod:
         cat = self.library.overrides.get(mod.id)
@@ -149,8 +172,8 @@ class MainWindow(QMainWindow):
     def update_available(self, mid: str) -> bool:
         rec = self.library.installed.get(mid)
         latest = self.latest_versions.get(mid)
-        return bool(rec and latest and not rec.get("from_source")
-                    and latest.lstrip("vV") != (rec.get("version") or "").lstrip("vV"))
+        return bool(rec and latest and rec.get("version") and not rec.get("from_source")
+                    and latest.lstrip("vV") != rec["version"].lstrip("vV"))
 
     # ---------------------------------------------------------------- navigation
     def go(self, key: str):
@@ -170,7 +193,7 @@ class MainWindow(QMainWindow):
         self.stack.slide_to(self.detail)
 
     def refresh_all(self):
-        for page in (self.browse, self.library_page, self.favorites):
+        for page in (self.browse, self.liveries, self.library_page, self.favorites):
             page.refresh()
         if self.stack.currentWidget() is self.detail:
             self.detail.rebuild()
@@ -194,6 +217,8 @@ class MainWindow(QMainWindow):
             pkg = pick_package(m, [])
             if pkg and pkg.version:
                 self.latest_versions[m.id] = pkg.version
+            elif m.source == "nexus" and m.version:
+                self.latest_versions[m.id] = m.version
 
     def rescan(self, force: bool = False):
         if self.scanning:
@@ -205,8 +230,24 @@ class MainWindow(QMainWindow):
         s = self.settings
 
         def job(progress):
-            return catalog.discover(self.gh, s.extra_queries, s.use_registry, force=force,
-                                    log=lambda msg: progress(msg, 0, 0))
+            log = lambda msg: progress(msg, 0, 0)
+            mods = catalog.discover(self.gh, s.extra_queries, s.use_registry, force=force, log=log)
+            ttl = 0 if force else 6 * 3600
+            log("Scanning Nexus Mods")
+            try:
+                mods += S.nexus_mods(self.gh, ttl=ttl)
+            except Exception as e:  # one source being down shouldn't sink the scan
+                log(f"  ! Nexus: {e}")
+            log("Scanning the Steam Workshop (most subscribed)")
+            for page in (1, 2, 3):
+                try:
+                    items, _ = S.workshop_query(self.gh, page, excluded=(S.LIVERY_TAG,),
+                                                sort="totaluniquesubscribers", ttl=ttl or 6 * 3600)
+                except Exception as e:
+                    log(f"  ! Workshop: {e}")
+                    break
+                mods += items
+            return mods
 
         self.run(job, on_done=self._scan_done, on_fail=self._scan_failed,
                  on_progress=lambda m, *_: self.notify(m))
@@ -222,8 +263,11 @@ class MainWindow(QMainWindow):
                 json.dumps({"scanned_at": now, "mods": [m.to_dict() for m in mods]}), encoding="utf-8")
         except OSError:
             pass
+        if self.settings.plugins_dir and self.settings.plugins_dir.is_dir():
+            self.library.scan_plugins(self.mods)
         self.refresh_all()
-        self.notify(f"Scan complete — {len(mods)} Nuclear Option mods found on GitHub.")
+        n = {k: sum(m.source == k for m in mods) for k in ("github", "nexus", "workshop")}
+        self.notify(f"Scan complete — {n['github']} GitHub · {n['nexus']} Nexus · {n['workshop']} top Workshop mods.")
 
     def _scan_failed(self, err: str):
         self.scanning = False
@@ -280,7 +324,8 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 0)
             self.notify(msg)
 
-    def install(self, mod: Mod, details: dict | None = None):
+    def install(self, mod: Mod, details: dict | None = None, pkg: Package | None = None):
+        """Install `pkg` (a version picked on the mod page) or the best default version."""
         if self.busy:
             self.notify("Another install is running — hang on.", error=True)
             return
@@ -289,20 +334,41 @@ class MainWindow(QMainWindow):
             self.notify("Set your Nuclear Option folder first.", error=True)
             self.go("settings")
             return
-        if details is None:
+        if mod.source == "workshop":
+            self.open_in_steam(mod)
+            return
+        if mod.source == "nexus":
+            if pkg is None:
+                self._start_busy(f"Reading files for {mod.name} ...")
+                self.run(S.nexus_details, self.gh, mod,
+                         on_done=lambda d: (self._end_busy(), self._nexus_first(mod, d)),
+                         on_fail=lambda e: (self._end_busy(), self.notify(e, error=True)))
+                return
+            self.install_nexus(mod, pkg)
+            return
+        if details is None and pkg is None:
             self._start_busy(f"Reading releases for {mod.name} ...")
             self.run(lambda: {"releases": self.gh.releases(mod.owner, mod.repo)},
                      on_done=lambda d: (self._end_busy(), self.install(mod, d)),
                      on_fail=lambda e: (self._end_busy(), self.notify(e, error=True)))
             return
-        pkg = pick_package(mod, details.get("releases", []))
         if pkg is None:
-            if not self._confirm("NO RELEASE", f"{mod.name} has no published release.\n\nInstall a snapshot of "
-                                 "the repository instead? This usually only works for asset or mission packs; "
-                                 "code mods normally need a compiled release.", "INSTALL SNAPSHOT"):
-                return
-            pkg = source_package(mod)
-        if not mod.registry and s.data.get("warn_unreviewed", True) and not self._warn_unreviewed(mod):
+            pkg = pick_package(mod, details.get("releases", [])) or source_package(mod)
+        if pkg.from_source and not self._confirm(
+                "REPOSITORY SNAPSHOT", f"Install a snapshot of the {mod.name} repository instead of a release?\n\n"
+                "This usually only works for asset or mission packs; code mods normally need a compiled "
+                "release.", "INSTALL SNAPSHOT"):
+            return
+        self._install_resolved(mod, pkg)
+
+    def _install_resolved(self, mod: Mod, pkg: Package):
+        """Safety prompts, dependencies and BepInEx, then install."""
+        s = self.settings
+        if not s.game_dir or not s.game_dir.exists():
+            self.notify("Set your Nuclear Option folder first.", error=True)
+            return
+        if (mod.source == "github" and not mod.registry and s.data.get("warn_unreviewed", True)
+                and not self._warn_unreviewed(mod)):
             return
         # dependencies the registry knows about
         queue = []
@@ -332,6 +398,267 @@ class MainWindow(QMainWindow):
                 self.install_bepinex(then=lambda: self._install_chain(queue + [(mod, pkg)]))
                 return
         self._install_chain(queue + [(mod, pkg)])
+
+    # ---------------------------------------------------------------- Nexus Mods
+    def _nexus_first(self, mod: Mod, details: dict):
+        from ..installer import nexus_packages
+        pkgs = nexus_packages(details.get("files", []))
+        if not pkgs:
+            self.notify(f"{mod.name} has no downloadable files on Nexus.", error=True)
+            return
+        self.install_nexus(mod, pkgs[0])
+
+    def install_nexus(self, mod: Mod, pkg: Package):
+        key = self.settings.nexus_key
+        if not key:
+            self._nexus_manual(mod, pkg)
+            return
+        self._start_busy(f"Asking Nexus Mods for {pkg.filename} ...")
+
+        def ok(urls):
+            self._end_busy()
+            if not urls:
+                return self._nexus_manual(mod, pkg)
+            name = urllib.parse.unquote(urllib.parse.urlparse(urls[0]).path.rsplit("/", 1)[-1])
+            self._install_resolved(mod, Package(urls[0], name or pkg.filename, pkg.version, note=pkg.note))
+
+        def fail(_err):
+            self._end_busy()
+            self.notify("Nexus only gives direct downloads to Premium accounts — using the website instead.")
+            self._nexus_manual(mod, pkg)
+
+        self.run(S.nexus_download_urls, self.gh, key, mod, pkg.nexus_file, on_done=ok, on_fail=fail)
+
+    @staticmethod
+    def downloads_dir() -> Path:
+        d = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        return Path(d) if d else Path.home() / "Downloads"
+
+    def _download_match(self, pkg: Package, folder: Path, skip: set[str]) -> Path | None:
+        """A finished download of `pkg` in `folder`.
+
+        Nexus names downloads "<file name>-<mod id>-<version>-<timestamp>.zip" and browsers may append
+        " (1)", so match on the file's title or old-style filename, and on its exact size when known.
+        """
+        norm = lambda t: "".join(ch for ch in t.lower() if ch.isalnum())
+        wants = {norm(pkg.title), norm(Path(pkg.filename).stem)} - {""}
+        try:
+            files = list(folder.iterdir())
+        except OSError:
+            return None
+        for f in files:
+            if f.name in skip or not f.is_file() or f.suffix.lower() not in (".zip", ".7z", ".dll", ".nobp"):
+                continue
+            stem = norm(f.stem)
+            if any(stem.startswith(w) for w in wants) and (not pkg.size or f.stat().st_size == pkg.size):
+                if not any((folder / (f.name + ext)).exists() for ext in (".part", ".crdownload")):
+                    return f
+        return None
+
+    def _nexus_manual(self, mod: Mod, pkg: Package):
+        folder = self.downloads_dir()
+        existing = self._download_match(pkg, folder, set())
+        if existing and self._confirm("ALREADY DOWNLOADED", f"Found {existing.name} in {folder}.\n\n"
+                                      "Install that file?", "INSTALL IT"):
+            self._install_resolved(mod, Package(str(existing), existing.name, pkg.version, note="Nexus file"))
+            return
+        QDesktopServices.openUrl(QUrl(S.nexus_file_page(mod, pkg.nexus_file)))
+        seen = {f.name for f in folder.iterdir()} if folder.is_dir() else set()
+        self._watching_download = {"mod": mod, "pkg": pkg, "dir": folder, "seen": seen,
+                                   "until": time.time() + 20 * 60}
+        if not hasattr(self, "_dl_timer"):
+            self._dl_timer = QTimer(self, interval=2000, timeout=self._poll_download)
+        self._dl_timer.start()
+        self.notify(f"Waiting for {pkg.filename} in {folder} ...")
+        box = QMessageBox(self)
+        box.setWindowTitle("DOWNLOAD FROM NEXUS")
+        box.setText(f"NOVA opened {pkg.title or pkg.filename} on Nexus Mods in your browser.\n\n"
+                    "Click “Manual download” there (you may need to log in). NOVA is watching\n"
+                    f"{folder}\nand installs the file the moment it finishes downloading.")
+        box.addButton("OK", QMessageBox.AcceptRole).setObjectName("primary")
+        pick = box.addButton("CHOOSE FILE…", QMessageBox.ActionRole)
+        stop = box.addButton("STOP WAITING", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is pick:
+            self._stop_download_watch()
+            self.install_from_file(mod, pkg)
+        elif box.clickedButton() is stop:
+            self._stop_download_watch()
+            self.notify("Stopped waiting for the Nexus download.")
+
+    def _stop_download_watch(self):
+        self._watching_download = None
+        if hasattr(self, "_dl_timer"):
+            self._dl_timer.stop()
+
+    def _poll_download(self):
+        w = self._watching_download
+        if not w or time.time() > w["until"]:
+            self._stop_download_watch()
+            return
+        f = self._download_match(w["pkg"], w["dir"], w["seen"])
+        if f is None:
+            return
+        size = f.stat().st_size
+        if w.get("last") != (f.name, size):  # wait one more tick so a still-growing file isn't grabbed
+            w["last"] = (f.name, size)
+            return
+        self._stop_download_watch()
+        self.notify(f"Download finished: {f.name}")
+        self._install_resolved(w["mod"], Package(str(f), f.name, w["pkg"].version, note="Nexus file"))
+
+    def install_from_file(self, mod: Mod, pkg: Package | None = None):
+        f, _ = QFileDialog.getOpenFileName(self, f"Choose the file for {mod.name}", str(self.downloads_dir()),
+                                           "Mod packages (*.zip *.7z *.dll *.nobp);;All files (*)")
+        if f:
+            self._install_resolved(mod, Package(f, Path(f).name, pkg.version if pkg else "local file",
+                                                note="local file"))
+
+    # ---------------------------------------------------------------- Steam Workshop
+    def open_in_steam(self, mod: Mod):
+        if not QDesktopServices.openUrl(QUrl(S.steam_item_url(mod))):
+            QDesktopServices.openUrl(QUrl(mod.html_url))
+        verb = "Unsubscribe" if self.library.is_installed(mod.id) else "Subscribe"
+        self.notify(f"Opened {mod.name} in Steam — hit {verb}; NOVA updates on its own.")
+
+    def _watch_workshop(self):
+        dirs = [str(d) for d in S.workshop_content_dirs()]
+        old = self.ws_watch.directories()
+        if old:
+            self.ws_watch.removePaths(old)
+        if dirs:
+            self.ws_watch.addPaths(dirs)
+
+    def refresh_workshop(self):
+        before = set(self.library.workshop)
+        self.library.refresh_workshop()
+        self._watch_workshop()
+        now = set(self.library.workshop)
+        added, removed = now - before, before - now
+        if added or removed:
+            self.notify(f"Workshop: {len(added)} new subscription{'s' * (len(added) != 1)}, {len(removed)} removed.")
+        self._fetch_workshop_meta()
+        for page in (self.liveries, self.library_page, self.favorites):
+            page.refresh()
+        if self.stack.currentWidget() is self.detail and self.detail.mod and self.detail.mod.source == "workshop":
+            self.detail.rebuild()
+        self._update_side_status()
+
+    def _fetch_workshop_meta(self):
+        missing = [wid for wid in self.library.workshop if wid not in self.workshop_meta]
+        if not missing:
+            return
+
+        def done(found: dict):
+            self.workshop_meta.update(found)
+            self.liveries.refresh()
+            self.library_page.refresh()
+
+        run_task(S.workshop_items, self.gh, missing, on_done=done, on_fail=lambda _e: None)
+
+    def workshop_mods(self, kind: str) -> list[Mod]:
+        """Subscribed Workshop items of one kind ("livery" or "mission"), newest metadata we have."""
+        want = {"livery": "AircraftLivery", "mission": "Mission"}[kind]
+        out = []
+        for wid, rec in self.library.workshop.items():
+            if rec.get("type") != want:
+                continue
+            m = self.workshop_meta.get(wid) or Mod(
+                id=f"workshop:{wid}", owner="Steam user", repo="", name=rec.get("name") or f"Workshop item {wid}",
+                source="workshop", ext_id=wid, html_url=S.WORKSHOP_ITEM + wid, kind=kind,
+                category="liveries" if kind == "livery" else "missions")
+            if kind == "livery" and rec.get("aircraft"):
+                m.aircraft = rec["aircraft"]  # the game's own metadata beats tag guessing
+            out.append(m)
+        return out
+
+    # ---------------------------------------------------------------- plugins folder
+    def scan_plugins(self, report: bool = False):
+        pd = self.settings.plugins_dir
+        if not pd or not pd.is_dir():
+            self.notify("No BepInEx/plugins folder found — set the game folder or install BepInEx.", error=True)
+            return
+        res = self.library.scan_plugins(self.mods)
+        self.refresh_all()
+        m, u, d = res["matched"], res["unknown"], res["dropped"]
+        self.notify(f"Plugins scan: {len(m)} matched, {len(u)} unrecognised, {len(d)} gone.")
+        if not report:
+            return
+        tracked = sum(1 for mid in self.library.installed if mid != BEPINEX_ID)
+        lines = [f"Scanned {pd}", ""]
+        if m:
+            lines += ["Recognised:"] + [f"  • {e.name}  →  {mod.name} ({mod.owner})" for e, mod in m] + [""]
+        if u:
+            lines += ["Not matched to a known mod (tracked as local):"] + [f"  • {e.name}" for e in u] + [""]
+        if d:
+            lines += [f"Removed {len(d)} record(s) whose files no longer exist.", ""]
+        if not (m or u or d):
+            lines.append("Nothing new: everything in the folder is already tracked.")
+        lines.append(f"{tracked} mods tracked in MY HANGAR.")
+        QMessageBox.information(self, "PLUGINS SCAN", "\n".join(lines))
+
+    # ---------------------------------------------------------------- game / theme
+    def launch_game(self):
+        s = self.settings
+        exe = s.game_dir / GAME_EXE if s.game_dir else None
+        if not exe or not exe.exists():
+            self.notify("Set your Nuclear Option folder first.", error=True)
+            self.go("settings")
+            return
+        if not IS_WINDOWS and s.bepinex_installed() and not s.data.get("skip_launch_check"):
+            opts = steam_launch_options()
+            if opts is not None and "winhttp" not in opts:
+                box = QMessageBox(self)
+                box.setWindowTitle("BEPINEX WON'T LOAD")
+                box.setText("Your Steam launch options for Nuclear Option don't include the BepInEx override, "
+                            "so mods won't load under Proton.\n\nIn Steam → Nuclear Option → Properties → "
+                            'Launch Options, set:\n\nWINEDLLOVERRIDES="winhttp=n,b" %command%')
+                cb = QCheckBox("Don't check again")
+                box.setCheckBox(cb)
+                go = box.addButton("LAUNCH ANYWAY", QMessageBox.AcceptRole)
+                copy = box.addButton("COPY OPTION", QMessageBox.ActionRole)
+                box.addButton("CANCEL", QMessageBox.RejectRole)
+                box.exec()
+                if cb.isChecked():
+                    s.data["skip_launch_check"] = True
+                    s.save()
+                if box.clickedButton() is copy:
+                    QApplication.clipboard().setText('WINEDLLOVERRIDES="winhttp=n,b" %command%')
+                    self.notify("Launch option copied — paste it into Steam.")
+                    return
+                if box.clickedButton() is not go:
+                    return
+        ok = QDesktopServices.openUrl(QUrl(f"steam://rungameid/{STEAM_APP_ID}"))
+        if not ok:
+            if IS_WINDOWS:
+                subprocess.Popen([str(exe)], cwd=str(s.game_dir))
+                ok = True
+            else:
+                ok = QProcess.startDetached("steam", ["-applaunch", STEAM_APP_ID])[0]
+        if not ok:
+            self.notify("Couldn't reach Steam. Is it installed and running?", error=True)
+            return
+        self.notify("Launching Nuclear Option through Steam ...")
+        self.launch_btn.setEnabled(False)
+        self.launch_btn.setText("▶  LAUNCHING ...")
+        QTimer.singleShot(12000, lambda: (self.launch_btn.setEnabled(True),
+                                          self.launch_btn.setText("▶  LAUNCH GAME")))
+
+    def apply_theme(self, primary: str, accent: str):
+        """Recolour the whole app live and remember the choice."""
+        T.set_colors(primary, accent)
+        self.settings.set_theme_colors(T.CYAN, T.MAGENTA)
+        app = QApplication.instance()
+        app.setStyleSheet(T.stylesheet(self.display_font, self.mono_font))
+        pal = app.palette()
+        pal.setColor(QPalette.Link, QColor(T.CYAN))
+        pal.setColor(QPalette.LinkVisited, QColor(T.MAGENTA))
+        app.setPalette(pal)
+        app.setWindowIcon(QIcon(make_icon()))
+        if self.stack.currentWidget() is self.detail:
+            self.detail.rebuild()
+        for w in app.allWidgets():
+            w.update()
 
     def _warn_unreviewed(self, mod: Mod) -> bool:
         box = QMessageBox(self)
@@ -416,7 +743,7 @@ class MainWindow(QMainWindow):
                  on_fail=lambda e: (self._end_busy(), self.notify(f"BepInEx install failed: {e}", error=True)))
 
     def check_updates(self):
-        ids = [mid for mid in self.library.installed if mid != BEPINEX_ID]
+        ids = [mid for mid in self.library.installed if mid != BEPINEX_ID and not mid.startswith("local:")]
         if not ids:
             self.notify("Nothing installed yet.")
             return
@@ -426,6 +753,10 @@ class MainWindow(QMainWindow):
             found = {}
             for mid in ids:
                 m = self.mods_by_id.get(mid) or Mod.from_dict(self.library.installed[mid]["mod"])
+                if m.source == "nexus":
+                    if m.version:
+                        found[mid] = m.version
+                    continue
                 try:
                     pkg = pick_package(m, [] if m.artifacts else self.gh.releases(m.owner, m.repo))
                 except Exception:
