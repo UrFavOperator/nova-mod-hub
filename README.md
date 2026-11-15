@@ -22,8 +22,12 @@ because of compatibility or gameplay policies. Each mod links to its original re
   My Hangar. Anything it can't recognise is tracked as a local mod. It runs on startup and from My Hangar.
 - **Theme colors.** Settings → Appearance has RGB sliders and a hex box for the primary and accent colors,
   plus presets. Changes apply instantly.
-- **Categories.** Mods are sorted into Planes, Maps, Missions, Weapons, Gameplay, Sandbox, Toys and Tools.
+- **Categories.** Mods are sorted into Planes, Ships, Maps, Missions, Weapons, Gameplay, Sandbox, Toys and Tools.
   If a mod lands in the wrong place, use *File under:* on its page to move it. NOVA remembers your choice.
+- **Quick install.** Hover any card and hit INSTALL (or SUBSCRIBE / UPDATE) without opening the mod page.
+  Right-click a card for more actions. Sort by **Newest mods** to see what was just published.
+- **Sharing.** SHARE on a mod page (or right-click → Share link) copies a link to the mod. **Invite a friend**
+  in the sidebar copies a link to download NOVA.
 - **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
   registry), the README, author credits with links, the original GitHub link, and **aircraft specs** when the
   README has them (speed, thrust, range, armament, and so on).

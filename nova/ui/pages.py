@@ -17,7 +17,7 @@ from ..installer import nexus_packages, pick_package, release_packages, source_p
 from . import theme as T
 from .widgets import CategoryBar, ColorEditor, Gallery, ModGrid, glow, hbox, hline, label, vbox
 
-SORTS = [("stars", "MOST STARS"), ("updated", "RECENTLY UPDATED"), ("downloads", "MOST DOWNLOADS"),
+SORTS = [("stars", "MOST STARS"), ("newest", "NEWEST MODS"), ("updated", "RECENTLY UPDATED"), ("downloads", "MOST DOWNLOADS"),
          ("name", "NAME A-Z")]
 SOURCES = [("all", "ALL SOURCES"), ("github", "GITHUB"), ("nexus", "NEXUS MODS"), ("workshop", "STEAM WORKSHOP")]
 
@@ -67,6 +67,8 @@ class GridPage(QWidget):
         self.grid = ModGrid(ctx)
         self.grid.mod_activated.connect(ctx.open_mod)
         self.grid.delegate.favorite_clicked.connect(ctx.toggle_favorite)
+        self.grid.delegate.install_clicked.connect(ctx.install)
+        self.grid.menu_requested.connect(ctx.mod_menu)
         self.empty = label("", "sub")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.hide()
@@ -128,6 +130,8 @@ class GridPage(QWidget):
         key = self.sort.currentData()
         if key == "stars":
             mods.sort(key=lambda m: (-m.stars, -m.downloads, m.name.lower()))
+        elif key == "newest":
+            mods.sort(key=lambda m: m.created_at or m.updated_at, reverse=True)
         elif key == "updated":
             mods.sort(key=lambda m: m.updated_at, reverse=True)
         elif key == "downloads":
@@ -562,7 +566,9 @@ class DetailPage(QWidget):
             fav.clicked.connect(lambda: ctx.toggle_favorite(mod))
             site = button(f"OPEN ON {_SOURCE_SITE.get(src, 'WEB')}  ↗")
             site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mod.html_url)))
-            acts += [fav, site]
+            share = button("⤴  SHARE", tip="Copy a link to this mod to send to a friend")
+            share.clicked.connect(lambda: ctx.share_mod(mod))
+            acts += [fav, share, site]
         if mod.homepage:
             hp = button("HOMEPAGE  ↗")
             hp.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mod.homepage)))

@@ -12,6 +12,8 @@ APP_TITLE = "NOVA // Nuclear Option Volunteer Archive"
 STEAM_APP_ID = "2168680"
 GAME_FOLDER = "Nuclear Option"
 GAME_EXE = "NuclearOption.exe"
+NOVA_REPO = "UrFavOperator/nova-mod-hub"
+NOVA_DOWNLOAD_URL = f"https://github.com/{NOVA_REPO}/releases/latest"
 
 IS_WINDOWS = sys.platform.startswith("win")
 

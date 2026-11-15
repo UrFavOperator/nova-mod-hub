@@ -13,6 +13,7 @@ REGISTRY_URL = f"{RAW}/KopterBuzz/NOMNOM/main/manifest/manifest.json"
 CATEGORIES = [
     ("all", "ALL"),
     ("planes", "PLANES"),
+    ("ships", "SHIPS"),
     ("maps", "MAPS"),
     ("missions", "MISSIONS"),
     ("weapons", "WEAPONS"),
@@ -48,6 +49,9 @@ _CATEGORY_KEYWORDS: dict[str, dict[str, int]] = {
                "mig-": 3, "mig29": 3, "su-": 2, "sukhoi": 3, "f-14": 3, "f-15": 3, "f-16": 3,
                "f-22": 3, "f-35": 3, "a-10": 3, "b-52": 3, "b52": 3, "tornado": 2, "eurofighter": 3,
                "rafale": 3, "gripen": 3, "hangar": 1, "vtol": 2, "drone": 1, "awacs": 2, "tanker": 1},
+    "ships": {"ship": 3, "ships": 3, "naval": 3, "navy": 3, "boat": 3, "boats": 2, "vessel": 3,
+              "warship": 3, "carrier": 2, "destroyer": 3, "frigate": 3, "cruiser": 3, "corvette": 3,
+              "battleship": 3, "submarine": 3, "patrol boat": 3, "fleet": 2, "lha": 2, "amphibious": 2},
     "maps": {"map": 3, "maps": 3, "terrain": 3, "island": 2, "airfield": 2, "airbase": 2,
              "theater": 2, "theatre": 2, "scenery": 2, "heightmap": 3, "custommaps": 3},
     "missions": {"mission": 3, "missions": 3, "campaign": 3, "scenario": 3, "briefing": 2,
@@ -71,7 +75,8 @@ _CATEGORY_KEYWORDS: dict[str, dict[str, int]] = {
 }
 
 # NOMNOM tags map straight to a category
-_REGISTRY_TAG_CATEGORY = {"aircraft": "planes", "vehicle": "planes", "ship": "planes",
+_REGISTRY_TAG_CATEGORY = {"aircraft": "planes", "vehicle": "planes", "ship": "ships", "ships": "ships",
+                          "naval": "ships", "boat": "ships",
                           "map": "maps", "maps": "maps", "terrain": "maps",
                           "mission": "missions", "missions": "missions", "campaign": "missions",
                           "weapon": "weapons", "weapons": "weapons", "missile": "weapons",
@@ -80,7 +85,7 @@ _REGISTRY_TAG_CATEGORY = {"aircraft": "planes", "vehicle": "planes", "ship": "pl
                           "fun": "toys", "toy": "toys",
                           "library": "tools", "framework": "tools", "tool": "tools", "utility": "tools",
                           "gameplay": "gameplay", "qol": "gameplay", "hud": "gameplay"}
-_TAG_PRIORITY = ["planes", "maps", "missions", "weapons", "sandbox", "toys", "tools", "gameplay"]
+_TAG_PRIORITY = ["ships", "planes", "maps", "missions", "weapons", "sandbox", "toys", "tools", "gameplay"]
 
 
 @dataclass
@@ -92,6 +97,7 @@ class Mod:
     description: str = ""
     stars: int = 0
     updated_at: str = ""
+    created_at: str = ""       # first published; feeds the NEWEST sort
     topics: list[str] = field(default_factory=list)
     branch: str = "main"
     html_url: str = ""
@@ -190,6 +196,7 @@ def _mod_from_search(item: dict) -> Mod:
         name=item["name"].replace("_", " ").replace("-", " ").strip(),
         description=item.get("description") or "", stars=item.get("stargazers_count", 0),
         updated_at=item.get("pushed_at") or item.get("updated_at") or "",
+        created_at=item.get("created_at") or "",
         topics=item.get("topics") or [], branch=item.get("default_branch") or "main",
         html_url=item.get("html_url", ""), homepage=item.get("homepage") or "",
         license=(item.get("license") or {}).get("spdx_id") or "",

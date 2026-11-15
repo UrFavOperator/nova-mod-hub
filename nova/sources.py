@@ -30,7 +30,7 @@ _NON_AIRCRAFT_TAGS = {LIVERY_TAG.lower(), MISSION_TAG.lower(), "mod required", "
                       "pvp", "pve", "heartland", "ignus archipelago"}
 
 # NOVA sort key -> Workshop browsesort
-WORKSHOP_SORTS = {"stars": "toprated", "updated": "lastupdated", "downloads": "totaluniquesubscribers",
+WORKSHOP_SORTS = {"stars": "toprated", "newest": "mostrecent", "updated": "lastupdated", "downloads": "totaluniquesubscribers",
                   "name": "trend"}
 
 
@@ -48,6 +48,7 @@ def _nexus_mod(n: dict) -> Mod:
     m = Mod(id=f"nexus:{mid}", owner=uploader, repo="", name=n.get("name") or f"Nexus mod {mid}",
             description=html.unescape(n.get("summary") or ""), stars=int(n.get("endorsements") or 0),
             downloads=int(n.get("downloads") or 0), updated_at=n.get("updatedAt") or "",
+            created_at=n.get("createdAt") or "",
             html_url=f"https://www.nexusmods.com/{NEXUS_DOMAIN}/mods/{mid}",
             image=n.get("pictureUrl") or n.get("thumbnailUrl") or "",
             authors=list(dict.fromkeys([author, uploader])), tags=[cat] if cat else [],
@@ -148,7 +149,8 @@ def _workshop_mod(it: dict, names: dict[str, str]) -> Mod:
             description=it.get("short_description") or it.get("description") or "",
             stars=int(it.get("lifetime_favorited") or it.get("favorited") or 0),
             downloads=int(it.get("lifetime_subscriptions") or it.get("subscriptions") or 0),
-            updated_at=_iso(it.get("time_updated")), html_url=WORKSHOP_ITEM + str(it["publishedfileid"]),
+            updated_at=_iso(it.get("time_updated")),
+            created_at=_iso(it.get("time_created")), html_url=WORKSHOP_ITEM + str(it["publishedfileid"]),
             image=it.get("preview_url") or "", authors=[author], tags=tags, source="workshop",
             ext_id=str(it["publishedfileid"]), creator_id=creator,
             kind="livery" if is_livery else "mission" if MISSION_TAG in tags else "item")

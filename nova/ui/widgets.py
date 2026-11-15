@@ -6,7 +6,7 @@ import time
 
 from PySide6.QtCore import (QAbstractListModel, QEasingCurve, QEvent, QModelIndex, QPoint, QPointF,
                             QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal)
-from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGraphicsDropShadowEffect,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListView,
@@ -173,6 +173,7 @@ CARD_W, CARD_H, IMG_H = 272, 286, 150
 
 class CardDelegate(QStyledItemDelegate):
     favorite_clicked = Signal(object)
+    install_clicked = Signal(object)
 
     def __init__(self, view: "ModGrid", ctx):
         super().__init__(view)
@@ -186,11 +187,37 @@ class CardDelegate(QStyledItemDelegate):
     def _heart_rect(self, rect: QRect) -> QRect:
         return QRect(rect.right() - 44, rect.top() + 14, 30, 30)
 
+    def _install_rect(self, rect: QRect) -> QRect:
+        return QRect(rect.right() - 128, rect.top() + IMG_H - 46, 116, 30)
+
+    def install_label(self, mod: Mod) -> str:
+        """Text of the quick-install button shown on hover, or "" when there's nothing to do."""
+        lib = self.ctx.library
+        if mod.source == "local":
+            return ""
+        if mod.source == "workshop":
+            return "" if lib.is_installed(mod.id) else "⬇  SUBSCRIBE"
+        if lib.is_installed(mod.id):
+            return "⬆  UPDATE" if self.ctx.update_available(mod.id) else ""
+        return "⬇  INSTALL"
+
+    def button_at(self, rect: QRect, pos: QPoint, index) -> str:
+        """"fav" / "install" when `pos` is on one of the card's buttons, else ""."""
+        card = rect.adjusted(8, 8, -8, -8)
+        if self._heart_rect(card).contains(pos):
+            return "fav"
+        mod = index.data(ModListModel.ModRole)
+        if (self.view.hover_amount(index.row()) > 0.3 and self.install_label(mod)
+                and self._install_rect(card).contains(pos)):
+            return "install"
+        return ""
+
     def editorEvent(self, event, model, option, index):
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
-            card = option.rect.adjusted(8, 8, -8, -8)
-            if self._heart_rect(card).contains(event.position().toPoint()):
-                self.favorite_clicked.emit(index.data(ModListModel.ModRole))
+            hit = self.button_at(option.rect, event.position().toPoint(), index)
+            if hit:
+                mod = index.data(ModListModel.ModRole)
+                (self.favorite_clicked if hit == "fav" else self.install_clicked).emit(mod)
                 return True
         return super().editorEvent(event, model, option, index)
 
@@ -356,6 +383,23 @@ class CardDelegate(QStyledItemDelegate):
         if mod.updated_at:
             p.drawText(QRect(x, fy, w - 10, 20), Qt.AlignRight | Qt.AlignVCenter, mod.updated_at[:10])
 
+        # quick install, fades in on hover
+        text = self.install_label(mod) if hover > 0.05 else ""
+        if text:
+            ir = QRectF(self._install_rect(r.toRect()))
+            under = ir.contains(QPointF(self.view.viewport().mapFromGlobal(QCursor.pos())))
+            fill = QColor(T.CYAN)
+            fill.setAlpha(int((255 if under else 215) * hover))
+            p.setPen(Qt.NoPen)
+            p.fillPath(chamfer(ir, 7), fill)
+            bf = QFont(self.ctx.mono_font, 9, QFont.Bold)
+            bf.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
+            p.setFont(bf)
+            ink = QColor(T.on(T.CYAN))
+            ink.setAlpha(int(255 * hover))
+            p.setPen(ink)
+            p.drawText(ir, Qt.AlignCenter, text)
+
         p.setClipping(False)
         p.setPen(QPen(cat_col if hover > 0.5 else QColor(T.LINE), 1))
         p.setBrush(Qt.NoBrush)
@@ -368,6 +412,7 @@ class CardDelegate(QStyledItemDelegate):
 
 class ModGrid(QListView):
     mod_activated = Signal(object)
+    menu_requested = Signal(object, QPoint)  # mod, global position
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
@@ -388,7 +433,10 @@ class ModGrid(QListView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.viewport().setAttribute(Qt.WA_Hover)
-        self.clicked.connect(lambda idx: self.mod_activated.emit(idx.data(ModListModel.ModRole)))
+        self.clicked.connect(self._on_clicked)
+        self._release_pos = QPoint()
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._context_menu)
         self._hover_row = -1
         self._amount: dict[int, float] = {}
         self._anim = QTimer(self, interval=16, timeout=self._step)
@@ -415,7 +463,23 @@ class ModGrid(QListView):
             self._amount.setdefault(row, 0.0)
             self._anim.start()
             self.viewport().setCursor(Qt.PointingHandCursor if row >= 0 else Qt.ArrowCursor)
+        elif row >= 0:
+            self.update(idx)  # the install button brightens under the cursor
         super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._release_pos = e.position().toPoint()
+        super().mouseReleaseEvent(e)
+
+    def _on_clicked(self, idx):
+        # the delegate already handled clicks on the heart / install buttons
+        if not self.delegate.button_at(self.visualRect(idx), self._release_pos, idx):
+            self.mod_activated.emit(idx.data(ModListModel.ModRole))
+
+    def _context_menu(self, pos: QPoint):
+        idx = self.indexAt(pos)
+        if idx.isValid():
+            self.menu_requested.emit(idx.data(ModListModel.ModRole), self.viewport().mapToGlobal(pos))
 
     def leaveEvent(self, e):
         self._hover_row = -1

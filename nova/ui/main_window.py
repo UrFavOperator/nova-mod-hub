@@ -11,13 +11,13 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QProcess, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QLabel,
-                               QMainWindow, QMessageBox, QProgressBar, QPushButton, QWidget)
+                               QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QWidget)
 
 from .. import catalog
 from .. import sources as S
 from ..catalog import Mod
-from ..config import (APP_TITLE, GAME_EXE, IS_WINDOWS, STEAM_APP_ID, Settings, cache_dir, data_dir,
-                      steam_launch_options)
+from ..config import (APP_TITLE, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
+                      data_dir, steam_launch_options)
 from ..github import GitHub
 from ..installer import BEPINEX_ID, InstallError, Library, Package, pick_package, source_package
 from . import theme as T
@@ -73,6 +73,10 @@ class MainWindow(QMainWindow):
         self.launch_btn.setToolTip("Start Nuclear Option through Steam")
         self.launch_btn.clicked.connect(self.launch_game)
         nav_lay.addWidget(self.launch_btn)
+        invite = QPushButton("✉  INVITE A FRIEND", objectName="invite", cursor=Qt.PointingHandCursor)
+        invite.setToolTip("Copy a NOVA download link to send to a friend")
+        invite.clicked.connect(self.invite_friend)
+        nav_lay.addWidget(invite)
         nav_lay.addSpacing(14)
         self.side_status = label("", "sideStatus", wrap=True)
         nav_lay.addWidget(self.side_status)
@@ -209,6 +213,9 @@ class MainWindow(QMainWindow):
             pass
 
     def _set_mods(self, mods: list[Mod], scanned_at: float):
+        for m in mods:  # re-file cached mods so new categories (e.g. SHIPS) apply without a rescan
+            if m.kind not in ("livery", "mission"):
+                m.category = catalog.categorize(m)
         self.mods = [self.apply_override(m) for m in mods]
         self.mods_by_id = {m.id: m for m in self.mods}
         self.by_registry_id = {m.registry_id: m for m in self.mods if m.registry_id}
@@ -282,6 +289,37 @@ class MainWindow(QMainWindow):
             for page in (self.browse, self.library_page, self.favorites):
                 page.refresh()
             self.notify(f"{mod.name} filed under {category.upper()}.")
+
+    # ---------------------------------------------------------------- sharing
+    def _copy(self, text: str, msg: str):
+        QApplication.clipboard().setText(text)
+        self.notify(msg)
+
+    def share_mod(self, mod: Mod):
+        if not mod.html_url:
+            self.notify(f"{mod.name} was installed by hand, so there's no link to share.", error=True)
+            return
+        where = {"github": "GitHub", "nexus": "Nexus Mods", "workshop": "the Steam Workshop"}.get(mod.source, "")
+        self._copy(f"Check out {mod.name}, a Nuclear Option mod on {where}: {mod.html_url}",
+                   f"Link to {mod.name} copied — paste it to a friend.")
+
+    def invite_friend(self):
+        self._copy(f"I manage my Nuclear Option mods with NOVA. Grab it here: {NOVA_DOWNLOAD_URL}",
+                   "NOVA download link copied — paste it to a friend.")
+
+    def mod_menu(self, mod: Mod, pos):
+        menu = QMenu(self)
+        label_ = self.pages["browse"].grid.delegate.install_label(mod)
+        if label_:
+            menu.addAction(label_.split(maxsplit=1)[-1].title(), lambda: self.install(mod))
+        menu.addAction("Open details", lambda: self.open_mod(mod))
+        if mod.html_url:
+            menu.addAction("Share link", lambda: self.share_mod(mod))
+            menu.addAction("Open in browser", lambda: QDesktopServices.openUrl(QUrl(mod.html_url)))
+        if mod.source != "local":
+            menu.addAction("Remove from favorites" if self.library.is_favorite(mod.id) else "Add to favorites",
+                           lambda: self.toggle_favorite(mod))
+        menu.exec(pos)
 
     # ---------------------------------------------------------------- favourites
     def toggle_favorite(self, mod: Mod):

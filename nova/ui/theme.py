@@ -15,6 +15,7 @@ DIM = "#8a86b0"
 
 CATEGORY_COLORS = {
     "planes": "#00f0ff",
+    "ships": "#4da6ff",
     "maps": "#39ff88",
     "missions": "#f5ff3b",
     "weapons": "#ff3860",
@@ -176,6 +177,9 @@ QPushButton#launch {{
 QPushButton#launch:hover {{ color: {on(CYAN)}; border-color: {TEXT};
     background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {lighter(CYAN)}, stop:1 {lighter(MAGENTA)}); }}
 QPushButton#launch:disabled {{ background: {PANEL_2}; color: {DIM}; border-color: {LINE}; }}
+QPushButton#invite {{ margin: 8px 14px 0 14px; padding: 9px 12px; letter-spacing: 2px; color: {MAGENTA};
+    border: 1px solid {rgba(MAGENTA, 0.55)}; background: {rgba(MAGENTA, 0.06)}; }}
+QPushButton#invite:hover {{ border-color: {MAGENTA}; background: {rgba(MAGENTA, 0.16)}; }}
 QListWidget#planes {{ background: rgba(14,12,25,0.85); border: 1px solid {LINE}; padding: 4px;
     font-family: "{mono}"; font-size: 12px; }}
 QListWidget#planes::item {{ padding: 8px 10px; color: {DIM}; border-left: 2px solid transparent; }}
