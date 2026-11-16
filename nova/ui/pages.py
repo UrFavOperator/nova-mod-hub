@@ -15,7 +15,7 @@ from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
 from ..config import APP_VERSION, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
 from ..installer import nexus_packages, pick_package, release_packages, source_package
 from . import theme as T
-from .widgets import CategoryBar, ColorEditor, Gallery, ModGrid, glow, hbox, hline, label, vbox
+from .widgets import CategoryBar, ColorEditor, FlowLayout, Gallery, ModGrid, glow, hbox, hline, label, vbox
 
 SORTS = [("stars", "MOST STARS"), ("newest", "NEWEST MODS"), ("updated", "RECENTLY UPDATED"), ("downloads", "MOST DOWNLOADS"),
          ("name", "NAME A-Z")]
@@ -72,7 +72,8 @@ class GridPage(QWidget):
         self.empty = label("", "sub")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.hide()
-        self.actions = hbox(spacing=8)
+        actions_box = QWidget()
+        self.actions = FlowLayout(actions_box, spacing=8)  # wraps instead of squeezing
         self._debounce = QTimer(self, singleShot=True, interval=180, timeout=self.refresh)
         self.search.textChanged.connect(self._typed)
         self.sort.currentIndexChanged.connect(lambda _: self.refresh())
@@ -81,7 +82,7 @@ class GridPage(QWidget):
         self.search_row = hbox(self.search, self.sort)
         self.body = hbox(vbox(self.empty, self.grid, spacing=0), spacing=14)
         self.setLayout(vbox(
-            hbox(vbox(self.title, self.subtitle, spacing=2), None, self.actions),
+            vbox(self.title, self.subtitle, 6, actions_box, spacing=2),
             self.search_row, self.cats, self.extra, self.body,
             margins=(28, 24, 20, 8), spacing=14))
         self._remote_key = None

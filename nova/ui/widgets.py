@@ -9,7 +9,7 @@ from PySide6.QtCore import (QAbstractListModel, QEasingCurve, QEvent, QModelInde
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGraphicsDropShadowEffect,
-                               QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListView,
+                               QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout, QLineEdit, QListView,
                                QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -525,14 +525,88 @@ class ModGrid(QListView):
             sb.setValue(sb.value() + int(diff * 0.22) or (1 if diff > 0 else -1))
 
 
+class FlowLayout(QLayout):
+    """Lays widgets out left to right at their natural size, wrapping onto a new line when out of room."""
+
+    def __init__(self, parent=None, spacing: int = 6, align_right: bool = False):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self._right = align_right
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, apply=True)
+
+    def _visible(self):
+        return [it for it in self._items if not it.isEmpty()]
+
+    def sizeHint(self):
+        items = self._visible()
+        if not items:
+            return QSize(0, 0)
+        return QSize(sum(it.sizeHint().width() for it in items) + self._spacing * (len(items) - 1),
+                     max(it.sizeHint().height() for it in items))
+
+    def minimumSize(self):
+        size = QSize(0, 0)
+        for it in self._visible():
+            size = size.expandedTo(it.sizeHint())  # never squeeze a button below its text
+        return size
+
+    def _arrange(self, rect: QRect, apply: bool) -> int:
+        lines, line, x = [], [], 0
+        for it in self._visible():
+            w = it.sizeHint().width()
+            if line and x + w > rect.width():
+                lines.append(line)
+                line, x = [], 0
+            line.append(it)
+            x += w + self._spacing
+        if line:
+            lines.append(line)
+        y = rect.y()
+        for line in lines:
+            h = max(it.sizeHint().height() for it in line)
+            used = sum(it.sizeHint().width() for it in line) + self._spacing * (len(line) - 1)
+            x = rect.x() + (rect.width() - used if self._right else 0)
+            for it in line:
+                hint = it.sizeHint()
+                if apply:
+                    it.setGeometry(QRect(QPoint(x, y + (h - hint.height()) // 2), hint))
+                x += hint.width() + self._spacing
+            y += h + self._spacing
+        return max(0, y - rect.y() - self._spacing)
+
+
 class CategoryBar(QWidget):
     changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay = FlowLayout(self, spacing=6)
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.buttons: dict[str, QPushButton] = {}
@@ -545,7 +619,6 @@ class CategoryBar(QWidget):
             self.group.addButton(b)
             self.buttons[key] = b
             lay.addWidget(b)
-        lay.addStretch(1)
         self.buttons["all"].setChecked(True)
 
     def set_counts(self, counts: dict[str, int]):
