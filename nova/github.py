@@ -19,6 +19,19 @@ USER_AGENT = "NOVA-Mod-Hub/1.0 (+https://github.com)"
 HOUR = 3600
 
 
+class _DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """API asset downloads redirect to a signed storage URL that rejects a second credential."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new.remove_header("Authorization")
+        return new
+
+
+_NO_AUTH_REDIRECTS = urllib.request.build_opener(_DropAuthOnRedirect)
+
+
 class RateLimited(Exception):
     def __init__(self, reset_at: float):
         self.reset_at = reset_at
@@ -158,7 +171,7 @@ class GitHub:
         if self.token and url.startswith(API):
             headers["Authorization"] = f"Bearer {self.token}"
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as fh:
+        with _NO_AUTH_REDIRECTS.open(req, timeout=60) as resp, open(dest, "wb") as fh:
             total = int(resp.headers.get("Content-Length") or 0)
             done = 0
             while True:

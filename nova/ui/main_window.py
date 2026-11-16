@@ -16,10 +16,11 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialo
 from .. import catalog
 from .. import sources as S
 from ..catalog import Mod
-from ..config import (APP_TITLE, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
+from ..config import (APP_TITLE, APP_VERSION, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
                       data_dir, steam_launch_options)
 from ..github import GitHub
 from .. import pack as P
+from .. import updater
 from ..installer import (BEPINEX_ID, InstallError, Library, Package, pick_package, release_packages,
                          source_package)
 from . import theme as T
@@ -48,6 +49,7 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.latest_versions: dict[str, str] = {}  # mod id -> newest version seen on GitHub / Nexus
         self.workshop_meta: dict[str, Mod] = {}  # Workshop item id -> metadata for subscribed items
+        self.nova_release: dict | None = None  # newer NOVA release, once found
         self._watching_download = None
 
         self.setWindowTitle(APP_TITLE)
@@ -79,6 +81,11 @@ class MainWindow(QMainWindow):
         invite.setToolTip("Copy a NOVA download link to send to a friend")
         invite.clicked.connect(self.invite_friend)
         nav_lay.addWidget(invite)
+        self.update_btn = QPushButton("", objectName="invite", cursor=Qt.PointingHandCursor)
+        self.update_btn.setToolTip("A newer NOVA is out — download it and restart")
+        self.update_btn.clicked.connect(self.update_nova)
+        self.update_btn.hide()
+        nav_lay.addWidget(self.update_btn)
         nav_lay.addSpacing(14)
         self.side_status = label("", "sideStatus", wrap=True)
         nav_lay.addWidget(self.side_status)
@@ -135,6 +142,8 @@ class MainWindow(QMainWindow):
         self._update_side_status()
         if not self.mods or time.time() - self.scanned_at > STALE_AFTER:
             QTimer.singleShot(200, self.rescan)
+        if self.settings.data.get("check_nova_updates", True):
+            QTimer.singleShot(4000, lambda: self.check_nova_update(quiet=True))
 
     # ---------------------------------------------------------------- helpers
     def run(self, fn, *args, on_done=None, on_fail=None, on_progress=None):
@@ -322,6 +331,61 @@ class MainWindow(QMainWindow):
             menu.addAction("Remove from favorites" if self.library.is_favorite(mod.id) else "Add to favorites",
                            lambda: self.toggle_favorite(mod))
         menu.exec(pos)
+
+    # ---------------------------------------------------------------- NOVA self-update
+    def check_nova_update(self, quiet: bool = False):
+        def ok(release):
+            newer = updater.is_newer(release)
+            self.nova_release = release if newer else None
+            tag = release.get("tag_name", "")
+            self.update_btn.setText(f"⬆  UPDATE NOVA → {tag}")
+            self.update_btn.setVisible(newer)
+            self.settings_page.show_update(
+                f"NOVA {tag} is out (you have {APP_VERSION})." if newer else f"✔ You have the latest NOVA ({APP_VERSION}).",
+                newer)
+            if newer:
+                self.notify(f"NOVA {tag} is out — hit UPDATE NOVA in the sidebar.")
+            elif not quiet:
+                self.notify(f"NOVA {APP_VERSION} is the latest version.")
+
+        def fail(err):
+            self.settings_page.show_update(f"✖ {err}", False, error=True)
+            if not quiet:
+                self.notify(err, error=True)
+
+        if not quiet:
+            self.settings_page.show_update("Checking GitHub for a newer NOVA ...", False)
+        self.run(updater.latest_release, self.gh, on_done=ok, on_fail=fail)
+
+    def update_nova(self):
+        rel = self.nova_release
+        if rel is None:
+            self.check_nova_update()
+            return
+        if self.busy:
+            self.notify("Wait for the current install to finish first.", error=True)
+            return
+        notes = (rel.get("body") or "").strip()
+        notes = (notes[:700] + " …") if len(notes) > 700 else notes
+        if not self._confirm("UPDATE NOVA", f"Update NOVA {APP_VERSION} → {rel.get('tag_name')}?\n\n"
+                             + (notes + "\n\n" if notes else "")
+                             + "NOVA downloads the update, closes, and reopens on the new version. "
+                               "Your settings, favorites and installed mods are kept.", "UPDATE && RESTART"):
+            return
+        self._start_busy(f"Downloading NOVA {rel.get('tag_name')} ...")
+
+        def ok(package):
+            self._end_busy()
+            try:
+                updater.apply(package)
+            except OSError as e:
+                self.notify(f"Update failed: {e}", error=True)
+                return
+            self.notify("Restarting into the new NOVA ...")
+            QTimer.singleShot(300, QApplication.quit)
+
+        self.run(updater.download, self.gh, rel, on_done=ok, on_progress=self._progress,
+                 on_fail=lambda e: (self._end_busy(), self.notify(f"Update failed: {e}", error=True)))
 
     # ---------------------------------------------------------------- mod packs
     def export_pack(self):

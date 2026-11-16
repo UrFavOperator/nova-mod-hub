@@ -32,6 +32,9 @@ because of compatibility or gameplay policies. Each mod links to its original re
   `.novapack` file) named after the username in Settings, e.g. *Kim's pack*. A friend clicks the link or pastes it
   into **IMPORT PACK**, and NOVA installs the same versions from each mod's GitHub page. Nexus mods in a pack go
   to Favorites; hand-installed files and Workshop items aren't included.
+- **NOVA updates.** NOVA checks for a newer release when it starts (Settings → NOVA → CHECK FOR UPDATES to check
+  now). **UPDATE NOVA** downloads it, swaps it in and restarts. While the repo is private, the GitHub token in
+  Settings needs read access to `UrFavOperator/nova-mod-hub` (fine-grained token, Contents: read-only).
 - **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
   registry), the README, author credits with links, the original GitHub link, and **aircraft specs** when the
   README has them (speed, thrust, range, armament, and so on).

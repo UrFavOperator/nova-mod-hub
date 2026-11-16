@@ -41,3 +41,5 @@ Root: HKCU; Subkey: "Software\Classes\nova\shell\open\command"; ValueType: strin
 
 [Run]
 Filename: "{app}\NOVA.exe"; Description: "Launch NOVA"; Flags: nowait postinstall skipifsilent
+; in-app updates run the installer silently; reopen NOVA when they finish
+Filename: "{app}\NOVA.exe"; Flags: nowait; Check: WizardSilent

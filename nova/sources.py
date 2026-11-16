@@ -8,7 +8,7 @@ import urllib.parse
 from pathlib import Path
 
 from .catalog import Mod, categorize, fetch_details
-from .config import STEAM_APP_ID, steam_libraries
+from .config import APP_VERSION, STEAM_APP_ID, steam_libraries
 from .github import GitHub
 
 NEXUS_GAME_ID = "8893"
@@ -91,7 +91,7 @@ def nexus_download_urls(http: GitHub, api_key: str, mod: Mod, file_id) -> list[s
     url = f"{NEXUS_V1}/games/{NEXUS_DOMAIN}/mods/{mod.ext_id}/files/{file_id}/download_link.json"
     links = json.loads(http.get_bytes(url, cache=False, headers={
         "apikey": api_key, "Accept": "application/json",
-        "Application-Name": "NOVA", "Application-Version": "1.3.0"}))
+        "Application-Name": "NOVA", "Application-Version": APP_VERSION}))
     return [l["URI"] for l in links if l.get("URI")]
 
 

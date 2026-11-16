@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 
 from .. import sources as S
 from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
-from ..config import DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
+from ..config import APP_VERSION, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
 from ..installer import nexus_packages, pick_package, release_packages, source_package
 from . import theme as T
 from .widgets import CategoryBar, ColorEditor, Gallery, ModGrid, glow, hbox, hline, label, vbox
@@ -768,6 +768,14 @@ class SettingsPage(QWidget):
         self.missions = QLineEdit(s.data.get("missions_dir", ""), placeholderText=str(s.missions_dir or "auto"))
         self.token = QLineEdit(s.token, placeholderText="optional — raises GitHub limit from 60 to 5000 requests/hour")
         self.token.setEchoMode(QLineEdit.Password)
+        self.nova_status = label("", "mono", wrap=True)
+        nova_check = button("CHECK FOR UPDATES")
+        nova_check.clicked.connect(lambda: ctx.check_nova_update())
+        self.nova_update = button("UPDATE && RESTART", "primary")
+        self.nova_update.clicked.connect(ctx.update_nova)
+        self.nova_update.hide()
+        self.auto_update = QCheckBox("Check for NOVA updates when NOVA starts")
+        self.auto_update.setChecked(s.data.get("check_nova_updates", True))
         self.username = QLineEdit(s.username, placeholderText="shown on mod packs you export, e.g. \"Kim's pack\"")
         self.nexus = QLineEdit(s.nexus_key, placeholderText="optional — nexusmods.com → Settings → API Keys")
         self.nexus.setEchoMode(QLineEdit.Password)
@@ -823,6 +831,8 @@ class SettingsPage(QWidget):
         inner = QWidget()
         inner.setLayout(vbox(
             label("SETTINGS", "h1"),
+            section("NOVA", label(f"You're running NOVA {APP_VERSION}.", "sub"), self.nova_status,
+                    hbox(nova_check, self.nova_update, None), self.auto_update),
             section("PROFILE", label("Username — added to mod packs you export", "sub"), self.username),
             section("GAME INSTALL", hbox(self.game, browse, detect),
                     label("Missions folder (leave blank to auto-detect)", "sub"), self.missions),
@@ -842,6 +852,11 @@ class SettingsPage(QWidget):
         scroll.setWidget(inner)
         self.setLayout(vbox(scroll))
         self.refresh()
+
+    def show_update(self, text: str, available: bool, error: bool = False):
+        self.nova_status.setText(text)
+        self.nova_status.setStyleSheet(f"color:{T.RED if error else T.GREEN if available else T.DIM};")
+        self.nova_update.setVisible(available)
 
     def _apply_theme(self):
         self.ctx.apply_theme(self.primary.color(), self.accent.color())
@@ -900,6 +915,7 @@ class SettingsPage(QWidget):
         s.data["github_token"] = self.token.text().strip()
         s.data["nexus_api_key"] = self.nexus.text().strip()
         s.data["username"] = self.username.text().strip()
+        s.data["check_nova_updates"] = self.auto_update.isChecked()
         s.data["extra_queries"] = [q.strip() for q in self.queries.toPlainText().splitlines() if q.strip()]
         s.data["use_registry"] = self.registry.isChecked()
         s.data["warn_unreviewed"] = self.warn.isChecked()
