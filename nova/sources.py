@@ -91,7 +91,7 @@ def nexus_download_urls(http: GitHub, api_key: str, mod: Mod, file_id) -> list[s
     url = f"{NEXUS_V1}/games/{NEXUS_DOMAIN}/mods/{mod.ext_id}/files/{file_id}/download_link.json"
     links = json.loads(http.get_bytes(url, cache=False, headers={
         "apikey": api_key, "Accept": "application/json",
-        "Application-Name": "NOVA", "Application-Version": "1.2.0"}))
+        "Application-Name": "NOVA", "Application-Version": "1.3.0"}))
     return [l["URI"] for l in links if l.get("URI")]
 
 
