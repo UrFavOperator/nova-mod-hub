@@ -19,7 +19,9 @@ from ..catalog import Mod
 from ..config import (APP_TITLE, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
                       data_dir, steam_launch_options)
 from ..github import GitHub
-from ..installer import BEPINEX_ID, InstallError, Library, Package, pick_package, source_package
+from .. import pack as P
+from ..installer import (BEPINEX_ID, InstallError, Library, Package, pick_package, release_packages,
+                         source_package)
 from . import theme as T
 from .icon import make_icon
 from .pages import BrowsePage, DetailPage, FavoritesPage, LibraryPage, LiveriesPage, SettingsPage
@@ -320,6 +322,85 @@ class MainWindow(QMainWindow):
             menu.addAction("Remove from favorites" if self.library.is_favorite(mod.id) else "Add to favorites",
                            lambda: self.toggle_favorite(mod))
         menu.exec(pos)
+
+    # ---------------------------------------------------------------- mod packs
+    def export_pack(self):
+        from .packs import ExportPackDialog
+        ExportPackDialog(self).exec()
+
+    def import_pack(self, text: str = ""):
+        from .packs import ImportPackDialog
+        dlg = ImportPackDialog(self, text)
+        if dlg.exec():
+            self._install_pack(dlg.pack, dlg.selected())
+
+    def handle_link(self, text: str):
+        """A nova:// link opened from the browser or another NOVA launch."""
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if P.LINK_PREFIX in text:
+            self.import_pack(text)
+
+    def _install_pack(self, pack: dict, entries: list[dict]):
+        if self.busy:
+            self.notify("Another install is running — hang on.", error=True)
+            return
+        if not self.settings.game_dir or not self.settings.game_dir.exists():
+            self.notify("Set your Nuclear Option folder first.", error=True)
+            self.go("settings")
+            return
+        for e in entries:
+            if e["s"] == "nexus":
+                mod = P.entry_mod(e, self.mods_by_id)
+                if not self.library.is_favorite(mod.id):
+                    self.library.toggle_favorite(mod)
+        nexus = sum(1 for e in entries if e["s"] == "nexus")
+        github = [e for e in entries if e["s"] == "github"]
+        if not github:
+            self.notify(f"{nexus} Nexus mods added to Favorites — install them from there.")
+            self.refresh_all()
+            return
+        known = dict(self.mods_by_id)
+
+        def resolve(progress):
+            items, failed = [], []
+            for i, e in enumerate(github):
+                mod = P.entry_mod(e, known)
+                progress(f"Resolving {mod.name} ...", i, len(github))
+                want = (e.get("v") or "").lstrip("vV")
+                try:
+                    releases = self.gh.releases(mod.owner, mod.repo)
+                except Exception as ex:
+                    failed.append(f"{mod.name} ({ex})")
+                    continue
+                if want.startswith("source@"):
+                    pkg = source_package(mod)
+                else:
+                    pkg = next((p for p in release_packages(mod, releases) if want and p.version.lstrip("vV") == want),
+                               None) or pick_package(mod, releases) or source_package(mod)
+                items.append((mod, pkg))
+            return items, failed
+
+        def resolved(res):
+            self._end_busy()
+            items, failed = res
+            if failed:
+                self.notify(f"Couldn't reach: {', '.join(failed)}", error=True)
+            extra = f"  {nexus} Nexus mods were added to Favorites." if nexus else ""
+            if not items:
+                return
+            self.notify(f"Installing {len(items)} mods from {pack.get('title') or 'the pack'} ...{extra}")
+            if not self.settings.bepinex_installed():
+                if self._confirm("BEPINEX MISSING", "This pack needs the BepInEx mod loader, which isn't installed."
+                                 "\n\nInstall BepInEx 5 first?", "INSTALL BEPINEX"):
+                    self.install_bepinex(then=lambda: self._install_chain(items))
+                    return
+            self._install_chain(items)
+
+        self._start_busy(f"Reading {pack.get('title') or 'mod pack'} ...")
+        self.run(resolve, on_done=resolved, on_progress=self._progress,
+                 on_fail=lambda e: (self._end_busy(), self.notify(e, error=True)))
 
     # ---------------------------------------------------------------- favourites
     def toggle_favorite(self, mod: Mod):

@@ -203,6 +203,11 @@ class Settings(JsonStore):
         return self.data.get("github_token", "").strip()
 
     @property
+    def username(self) -> str:
+        """Name shown on mod packs you export."""
+        return self.data.get("username", "").strip()
+
+    @property
     def nexus_key(self) -> str:
         return self.data.get("nexus_api_key", "").strip()
 

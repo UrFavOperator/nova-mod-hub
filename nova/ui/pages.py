@@ -381,7 +381,11 @@ class LibraryPage(GridPage):
         b2.clicked.connect(lambda: open_path(ctx.settings.missions_dir))
         self.check = button("CHECK UPDATES", "primary")
         self.check.clicked.connect(ctx.check_updates)
-        for b in (scan, b1, b2, self.check):
+        exp = button("⤴  EXPORT PACK", tip="Copy a link a friend can use to install the same mods")
+        exp.clicked.connect(ctx.export_pack)
+        imp = button("⤵  IMPORT PACK", tip="Install the mods from a friend's pack link")
+        imp.clicked.connect(lambda: ctx.import_pack())
+        for b in (exp, imp, scan, b1, b2, self.check):
             self.actions.addWidget(b)
         self.untracked = label("", "mono", wrap=True)
         self.untracked.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -764,6 +768,7 @@ class SettingsPage(QWidget):
         self.missions = QLineEdit(s.data.get("missions_dir", ""), placeholderText=str(s.missions_dir or "auto"))
         self.token = QLineEdit(s.token, placeholderText="optional — raises GitHub limit from 60 to 5000 requests/hour")
         self.token.setEchoMode(QLineEdit.Password)
+        self.username = QLineEdit(s.username, placeholderText="shown on mod packs you export, e.g. \"Kim's pack\"")
         self.nexus = QLineEdit(s.nexus_key, placeholderText="optional — nexusmods.com → Settings → API Keys")
         self.nexus.setEchoMode(QLineEdit.Password)
         primary, accent = s.theme_colors
@@ -818,6 +823,7 @@ class SettingsPage(QWidget):
         inner = QWidget()
         inner.setLayout(vbox(
             label("SETTINGS", "h1"),
+            section("PROFILE", label("Username — added to mod packs you export", "sub"), self.username),
             section("GAME INSTALL", hbox(self.game, browse, detect),
                     label("Missions folder (leave blank to auto-detect)", "sub"), self.missions),
             section("MOD LOADER", self.bep, hbox(self.bep_btn, None), proton_lbl, self.launch_lbl),
@@ -893,6 +899,7 @@ class SettingsPage(QWidget):
         s.data["missions_dir"] = self.missions.text().strip()
         s.data["github_token"] = self.token.text().strip()
         s.data["nexus_api_key"] = self.nexus.text().strip()
+        s.data["username"] = self.username.text().strip()
         s.data["extra_queries"] = [q.strip() for q in self.queries.toPlainText().splitlines() if q.strip()]
         s.data["use_registry"] = self.registry.isChecked()
         s.data["warn_unreviewed"] = self.warn.isChecked()

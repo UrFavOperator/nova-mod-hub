@@ -32,5 +32,12 @@ Name: "{group}\NOVA Mod Hub"; Filename: "{app}\NOVA.exe"
 Name: "{group}\Uninstall NOVA Mod Hub"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\NOVA Mod Hub"; Filename: "{app}\NOVA.exe"; Tasks: desktopicon
 
+[Registry]
+; nova://pack/... links open NOVA's pack importer
+Root: HKCU; Subkey: "Software\Classes\nova"; ValueType: string; ValueName: ""; ValueData: "URL:NOVA mod pack"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\nova"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\nova\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\NOVA.exe,0"
+Root: HKCU; Subkey: "Software\Classes\nova\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NOVA.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\NOVA.exe"; Description: "Launch NOVA"; Flags: nowait postinstall skipifsilent

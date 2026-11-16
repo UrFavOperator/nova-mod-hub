@@ -1,8 +1,10 @@
 """Entry point: python -m nova"""
+import getpass
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from .config import APP_TITLE
@@ -38,15 +40,53 @@ def configure(app: QApplication) -> tuple[str, str]:
     return display, mono
 
 
+def _server_name() -> str:
+    return f"nova-mod-hub-{getpass.getuser()}"
+
+
+def _forward(message: str) -> bool:
+    """Hand a nova:// link (or a plain "show") to a NOVA that's already running."""
+    sock = QLocalSocket()
+    sock.connectToServer(_server_name())
+    if not sock.waitForConnected(400):
+        return False
+    sock.write(message.encode("utf-8"))
+    sock.waitForBytesWritten(1000)
+    sock.disconnectFromServer()
+    return True
+
+
+def _listen(win) -> QLocalServer:
+    server = QLocalServer(win)
+    QLocalServer.removeServer(_server_name())  # stale socket from a crash
+    server.listen(_server_name())
+
+    def accept():
+        sock = server.nextPendingConnection()
+        buf = bytearray()
+        sock.readyRead.connect(lambda: buf.extend(bytes(sock.readAll())))
+        sock.disconnected.connect(lambda: (buf.extend(bytes(sock.readAll())), sock.deleteLater(),
+                                           win.handle_link(buf.decode("utf-8", "replace"))))
+
+    server.newConnection.connect(accept)
+    return server
+
+
 def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    link = next((a for a in sys.argv[1:] if a.startswith("nova://")), "")
+    if _forward(link or "show"):
+        return 0
     display, mono = configure(app)
 
     from .ui.main_window import MainWindow
 
     win = MainWindow(display, mono)
     win.show()
+    _listen(win)
+    if link:
+        QTimer.singleShot(300, lambda: win.handle_link(link))
     return app.exec()
 
 

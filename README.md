@@ -28,6 +28,10 @@ because of compatibility or gameplay policies. Each mod links to its original re
   Right-click a card for more actions. Sort by **Newest mods** to see what was just published.
 - **Sharing.** SHARE on a mod page (or right-click → Share link) copies a link to the mod. **Invite a friend**
   in the sidebar copies a link to download NOVA.
+- **Mod packs.** My Hangar → **EXPORT PACK** turns your installed mods into a `nova://pack/…` link (or a
+  `.novapack` file) named after the username in Settings, e.g. *Kim's pack*. A friend clicks the link or pastes it
+  into **IMPORT PACK**, and NOVA installs the same versions from each mod's GitHub page. Nexus mods in a pack go
+  to Favorites; hand-installed files and Workshop items aren't included.
 - **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
   registry), the README, author credits with links, the original GitHub link, and **aircraft specs** when the
   README has them (speed, thrust, range, armament, and so on).

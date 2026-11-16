@@ -26,11 +26,13 @@ cat > "$DESKTOP" <<DESK
 Type=Application
 Name=NOVA Mod Hub
 Comment=Open mod browser and installer for Nuclear Option
-Exec=$DEST/NOVA
+Exec=$DEST/NOVA %u
+MimeType=x-scheme-handler/nova;
 Icon=nova-mod-hub
 Categories=Game;Utility;
 Terminal=false
 StartupWMClass=NOVA
 DESK
 update-desktop-database "$(dirname "$DESKTOP")" 2>/dev/null || true
+xdg-mime default nova-mod-hub.desktop x-scheme-handler/nova 2>/dev/null || true  # nova://pack/ links
 echo "Installed. Launch 'NOVA Mod Hub' from your app menu, or run: nova-mod-hub"
