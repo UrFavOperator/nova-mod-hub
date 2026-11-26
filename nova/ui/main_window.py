@@ -20,7 +20,7 @@ from ..config import (APP_TITLE, APP_VERSION, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOA
                       data_dir, steam_launch_options)
 from ..github import GitHub
 from .. import pack as P
-from .. import updater
+from .. import shared, updater
 from ..installer import (BEPINEX_ID, InstallError, Library, Package, pick_package, release_packages,
                          source_package)
 from . import theme as T
@@ -50,6 +50,7 @@ class MainWindow(QMainWindow):
         self.latest_versions: dict[str, str] = {}  # mod id -> newest version seen on GitHub / Nexus
         self.workshop_meta: dict[str, Mod] = {}  # Workshop item id -> metadata for subscribed items
         self.nova_release: dict | None = None  # newer NOVA release, once found
+        self.shared: dict | None = None  # the shared mod list: permanent mod numbers for pack codes
         self._watching_download = None
 
         self.setWindowTitle(APP_TITLE)
@@ -142,6 +143,7 @@ class MainWindow(QMainWindow):
         self._update_side_status()
         if not self.mods or time.time() - self.scanned_at > STALE_AFTER:
             QTimer.singleShot(200, self.rescan)
+        QTimer.singleShot(2500, self.load_shared)
         if self.settings.data.get("check_nova_updates", True):
             QTimer.singleShot(4000, lambda: self.check_nova_update(quiet=True))
 
@@ -249,32 +251,28 @@ class MainWindow(QMainWindow):
 
         def job(progress):
             log = lambda msg: progress(msg, 0, 0)
-            mods = catalog.discover(self.gh, s.extra_queries, s.use_registry, force=force, log=log)
-            ttl = 0 if force else 6 * 3600
-            log("Scanning Nexus Mods")
-            try:
-                mods += S.nexus_mods(self.gh, ttl=ttl)
-            except Exception as e:  # one source being down shouldn't sink the scan
-                log(f"  ! Nexus: {e}")
-            log("Scanning the Steam Workshop (most subscribed)")
-            for page in (1, 2, 3):
+            if not s.self_scan:
+                log("Downloading the shared NOVA mod list ...")
                 try:
-                    items, _ = S.workshop_query(self.gh, page, excluded=(S.LIVERY_TAG,),
-                                                sort="totaluniquesubscribers", ttl=ttl or 6 * 3600)
-                except Exception as e:
-                    log(f"  ! Workshop: {e}")
-                    break
-                mods += items
-            return mods
+                    data = shared.fetch(self.gh, ttl=0 if force else 3600)
+                    return data, shared.mods_from(data)
+                except Exception as e:  # not published yet, or offline: search GitHub ourselves
+                    log(f"Shared mod list unavailable ({e}) — searching GitHub instead")
+            return None, shared.scan(self.gh, s.extra_queries, s.use_registry, force=force, log=log)
 
         self.run(job, on_done=self._scan_done, on_fail=self._scan_failed,
                  on_progress=lambda m, *_: self.notify(m))
 
-    def _scan_done(self, mods: list[Mod]):
+    def _scan_done(self, result):
+        data, mods = result
         self.scanning = False
         self.browse.rescan.setEnabled(True)
         self.progress.hide()
         now = time.time()
+        if data:
+            self.shared = data
+        else:
+            self.load_shared()  # pack codes still need the shared numbering
         self._set_mods(mods, now)
         try:
             (data_dir() / CATALOG_FILE).write_text(
@@ -285,6 +283,11 @@ class MainWindow(QMainWindow):
             self.library.scan_plugins(self.mods)
         self.refresh_all()
         n = {k: sum(m.source == k for m in mods) for k in ("github", "nexus", "workshop")}
+        if data:
+            age = max(0, int((now - data.get("generated_at", now)) / 60))
+            self.notify(f"Shared mod list loaded (built {age // 60} h {age % 60} min ago) — {n['github']} GitHub · "
+                        f"{n['nexus']} Nexus · {n['workshop']} top Workshop mods.")
+            return
         self.notify(f"Scan complete — {n['github']} GitHub · {n['nexus']} Nexus · {n['workshop']} top Workshop mods.")
 
     def _scan_failed(self, err: str):
@@ -386,6 +389,40 @@ class MainWindow(QMainWindow):
 
         self.run(updater.download, self.gh, rel, on_done=ok, on_progress=self._progress,
                  on_fail=lambda e: (self._end_busy(), self.notify(f"Update failed: {e}", error=True)))
+
+    # ---------------------------------------------------------------- shared mod list
+    def load_shared(self, then=None, fail=None, fresh: bool = False):
+        """Fetch the shared list (for pack codes) if we don't have it yet, then call then(data)."""
+        if self.shared is not None and not fresh:
+            if then:
+                then(self.shared)
+            return
+
+        def ok(data):
+            self.shared = data
+            if then:
+                then(data)
+
+        self.run(shared.fetch, self.gh, 0 if fresh else 3600, on_done=ok, on_fail=fail or (lambda _e: None))
+
+    def publish_pack(self, pack: dict, then):
+        token = self.settings.developer_token
+        if not token:
+            self.notify("Add a developer token in Settings → Developer first.", error=True)
+            return
+        self.run(shared.publish_pack, token, pack, on_done=then,
+                 on_fail=lambda e: self.notify(f"Publishing failed: {e}", error=True))
+
+    def publish_overrides(self):
+        token = self.settings.developer_token
+        if not token:
+            self.notify("Add a developer token in Settings → Developer first.", error=True)
+            return
+        n = len(self.library.overrides)
+        self.run(shared.publish_overrides, token, dict(self.library.overrides),
+                 on_done=lambda _r: self.notify(f"Published {n} category fixes — they reach everyone with the "
+                                                "next shared list update (within 6 hours)."),
+                 on_fail=lambda e: self.notify(f"Publishing failed: {e}", error=True))
 
     # ---------------------------------------------------------------- mod packs
     def export_pack(self):

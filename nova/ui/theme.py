@@ -180,6 +180,7 @@ QPushButton#launch:disabled {{ background: {PANEL_2}; color: {DIM}; border-color
 QPushButton#invite {{ margin: 8px 14px 0 14px; padding: 9px 12px; letter-spacing: 2px; color: {MAGENTA};
     border: 1px solid {rgba(MAGENTA, 0.55)}; background: {rgba(MAGENTA, 0.06)}; }}
 QPushButton#invite:hover {{ border-color: {MAGENTA}; background: {rgba(MAGENTA, 0.16)}; }}
+QLineEdit#code {{ font-family: "{mono}"; font-size: 17px; letter-spacing: 2px; color: {CYAN}; padding: 10px; }}
 QListWidget#planes {{ background: rgba(14,12,25,0.85); border: 1px solid {LINE}; padding: 4px;
     font-family: "{mono}"; font-size: 12px; }}
 QListWidget#planes::item {{ padding: 8px 10px; color: {DIM}; border-left: 2px solid transparent; }}

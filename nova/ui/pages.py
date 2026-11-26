@@ -803,6 +803,14 @@ class SettingsPage(QWidget):
         self.registry = QCheckBox("Merge metadata from the NOMNOM registry (credits, download counts, "
                                   "verified hashes). Never used to hide anything.")
         self.registry.setChecked(s.use_registry)
+        self.self_scan = QCheckBox("Search GitHub myself instead of downloading the shared NOVA mod list "
+                                   "(slower, and uses up your GitHub request limit)")
+        self.self_scan.setChecked(s.self_scan)
+        self.dev_token = QLineEdit(s.developer_token, placeholderText="fine-grained token: Contents read/write on "
+                                                                      "UrFavOperator/nova-catalog")
+        self.dev_token.setEchoMode(QLineEdit.Password)
+        publish_fixes = button("PUBLISH CATEGORY FIXES", tip="Send your FILE UNDER changes to everyone's mod list")
+        publish_fixes.clicked.connect(ctx.publish_overrides)
         self.warn = QCheckBox("Warn me before installing mods that no registry has reviewed")
         self.warn.setChecked(s.data.get("warn_unreviewed", True))
         self.bep = label("", "mono", wrap=True)
@@ -841,11 +849,15 @@ class SettingsPage(QWidget):
             section("APPEARANCE", label("The two main theme colors. Changes apply instantly and are saved.", "sub"),
                     hbox(self.primary, self.accent, spacing=14), hbox(*preset_btns, None, reset, spacing=6)),
             section("GITHUB", label("Personal access token (no scopes needed)", "sub"), self.token,
-                    label("Extra search queries", "sub"), self.queries, self.registry, self.warn),
+                    self.self_scan, label("Extra search queries (only used when searching GitHub yourself)", "sub"),
+                    self.queries, self.registry, self.warn),
             section("NEXUS MODS", label("Personal API key. With a Premium account NOVA installs Nexus files in one "
                                         "click; without one NOVA opens the file page, you press Manual Download, "
                                         "and NOVA installs it as soon as it lands in your Downloads folder.",
                                         "sub", wrap=True), self.nexus),
+            *([section("DEVELOPER", label("Developer token — lets this NOVA publish packs with short NOVA- codes "
+                                          "and push category fixes to the shared mod list.", "sub", wrap=True),
+                       self.dev_token, hbox(publish_fixes, None))] if s.developer else []),
             hbox(save, clear, data, None),
             None, margins=(28, 24, 28, 28), spacing=16))
         scroll = QScrollArea()
@@ -917,6 +929,8 @@ class SettingsPage(QWidget):
         s.data["nexus_api_key"] = self.nexus.text().strip()
         s.data["username"] = self.username.text().strip()
         s.data["check_nova_updates"] = self.auto_update.isChecked()
+        s.data["self_scan"] = self.self_scan.isChecked()
+        s.data["developer_token"] = self.dev_token.text().strip()
         s.data["extra_queries"] = [q.strip() for q in self.queries.toPlainText().splitlines() if q.strip()]
         s.data["use_registry"] = self.registry.isChecked()
         s.data["warn_unreviewed"] = self.warn.isChecked()

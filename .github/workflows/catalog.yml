@@ -1,0 +1,42 @@
+name: catalog
+
+# Rebuilds the shared mod list every 6 hours and publishes it to the public nova-catalog repo,
+# which every NOVA reads instead of searching GitHub itself.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: catalog
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: UrFavOperator/nova-catalog
+          ssh-key: ${{ secrets.CATALOG_DEPLOY_KEY }}
+          path: catalog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the mod list
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          XDG_DATA_HOME: ${{ runner.temp }}/nova
+        run: python -m nova.build_catalog catalog
+      - name: Publish
+        working-directory: catalog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog.json packs.json overrides.json
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Update mod list"
+          git push -q

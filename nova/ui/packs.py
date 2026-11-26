@@ -1,16 +1,18 @@
 """Export / import dialogs for mod packs (see nova.pack)."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton)
+                               QPushButton, QWidget)
 
 from .. import pack as P
+from .. import shared
 from ..config import NOVA_DOWNLOAD_URL
 from . import theme as T
-from .widgets import glow, hbox, label, vbox
+from .widgets import FlowLayout, glow, hbox, label, vbox
 
 
 def _button(text: str, name: str = "") -> QPushButton:
@@ -38,8 +40,8 @@ class ExportPackDialog(QDialog):
         super().__init__(ctx)
         self.ctx = ctx
         self.setWindowTitle("EXPORT MOD PACK")
-        self.setMinimumWidth(620)
-        self.setMinimumHeight(660)
+        self.setMinimumWidth(760)
+        self.setMinimumHeight(780)
         s = ctx.settings
         self.username = QLineEdit(s.username, placeholderText="your name, shown on the pack")
         self.title = QLineEdit(P.pack_title(s.username))
@@ -64,23 +66,36 @@ class ExportPackDialog(QDialog):
         if skipped:
             note = f"Not included, installed by hand: {', '.join(skipped)}.  " + note
         self.status = label("", "mono", wrap=True)
+        self.code = QLineEdit(readOnly=True, placeholderText="your pack code shows up here")
+        self.code.setObjectName("code")
 
-        copy = _button("COPY LINK", "primary")
-        glow(copy, T.CYAN, 24, 120)
+        copy_code = _button("COPY CODE", "primary")
+        glow(copy_code, T.CYAN, 24, 120)
+        copy_code.clicked.connect(self._copy_code)
+        copy = _button("COPY LINK")
+        copy.setToolTip("A longer link that works for any mods, even ones newer than the shared mod list")
         copy.clicked.connect(self._copy)
+        publish = _button("PUBLISH")
+        publish.setToolTip("Developer: store this pack in the shared list and get a short NOVA-XXXX code")
+        publish.clicked.connect(self._publish)
+        publish.setVisible(ctx.settings.developer)
         save = _button("SAVE FILE…")
         save.clicked.connect(self._save_file)
         close = _button("CLOSE")
         close.clicked.connect(self.accept)
+        buttons = QWidget()
+        row = FlowLayout(buttons, spacing=8)
+        for b in (copy_code, copy, publish, save, close):
+            row.addWidget(b)
         self.setLayout(vbox(
             label("EXPORT MOD PACK", "h2"),
-            label("Friends open the link in NOVA and it downloads the same mods and versions from their "
+            label("Friends enter the code in NOVA and it downloads the same mods and versions from their "
                   "original GitHub / Nexus pages. No mod files are uploaded anywhere.", "sub", wrap=True),
             label("USERNAME", "specKey"), self.username,
             label("PACK NAME", "specKey"), self.title,
             label("MODS IN THIS PACK", "specKey"), self.list,
-            label(note, "sub", wrap=True), self.status,
-            hbox(copy, save, None, close),
+            label(note, "sub", wrap=True), self.code, self.status,
+            buttons,
             margins=(22, 20, 22, 20), spacing=8))
 
     def _name_changed(self, name: str):
@@ -114,6 +129,47 @@ class ExportPackDialog(QDialog):
         self.status.setText(f"// Link to {pack['title']} copied — paste it to a friend.")
         self.ctx.notify(f"Link to {pack['title']} copied.")
 
+    def _share_text(self, pack: dict, code: str) -> str:
+        n = len(pack["mods"])
+        return (f"Get {pack['title']} for Nuclear Option ({n} mod{'s' if n != 1 else ''}) in NOVA: "
+                f"My Hangar → IMPORT PACK → enter  {code}\nDon't have NOVA? {NOVA_DOWNLOAD_URL}")
+
+    def _copy_code(self):
+        pack = self._pack()
+        if not pack:
+            return
+        self.status.setText("// Building your code ...")
+        self.ctx.load_shared(then=lambda data: self._show_code(pack, data),
+                             fail=lambda e: self.status.setText(f"// The shared mod list isn't available ({e}). "
+                                                                "Use COPY LINK instead."))
+
+    def _show_code(self, pack: dict, data: dict):
+        code = P.to_code(pack, data)
+        if code is None:
+            self._copy()
+            self.status.setText("// Some of these mods or versions are newer than the shared mod list (it updates "
+                                "every 6 hours), so a full link was copied instead.")
+            return
+        self.code.setText(code)
+        QApplication.clipboard().setText(self._share_text(pack, code))
+        note = "" if pack["title"] == P.pack_title(pack["by"]) else "  Codes always name the pack after your username."
+        self.status.setText(f"// Code copied — paste it to a friend.{note}")
+        self.ctx.notify(f"Code for {pack['title']} copied.")
+
+    def _publish(self):
+        pack = self._pack()
+        if not pack:
+            return
+        self.status.setText("// Publishing ...")
+
+        def done(code):
+            self.code.setText(code)
+            QApplication.clipboard().setText(self._share_text(pack, code))
+            self.status.setText(f"// Published as {code} and copied. Friends can use it within about 5 minutes.")
+            self.ctx.notify(f"{pack['title']} published as {code}.")
+
+        self.ctx.publish_pack(pack, done)
+
     def _save_file(self):
         pack = self._pack()
         if not pack:
@@ -122,7 +178,6 @@ class ExportPackDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "Save mod pack", default, f"NOVA mod pack (*{P.FILE_SUFFIX})")
         if not path:
             return
-        import json
         Path(path).write_text(json.dumps(pack, indent=2), encoding="utf-8")
         self.status.setText(f"// Saved {path}")
 
@@ -137,8 +192,9 @@ class ImportPackDialog(QDialog):
         self.setWindowTitle("IMPORT MOD PACK")
         self.setMinimumWidth(640)
         clip = QApplication.clipboard().text()
-        self.link = QLineEdit(text or (clip if P.LINK_PREFIX in clip else ""),
-                              placeholderText="paste a nova://pack/… link")
+        self.link = QLineEdit(text or (clip.strip() if P.code_kind(clip) else ""),
+                              placeholderText="enter a pack code (NV-… or NOVA-…) or paste a pack link")
+        self._retried = False
         self.link.textChanged.connect(self._load)
         open_file = _button("OPEN FILE…")
         open_file.clicked.connect(self._open_file)
@@ -173,16 +229,54 @@ class ImportPackDialog(QDialog):
         self.list.clear()
         self.pack = None
         self.install.setEnabled(False)
+        self.head.setText("")
+        kind = P.code_kind(text)
         if not text.strip():
-            self.head.setText("")
-            self.status.setText("// Paste a pack link to see what's in it.")
+            self.status.setText("// Enter a pack code to see what's in it.")
+        elif kind in ("link", "file"):
+            try:
+                self._show(P.decode(text))
+            except ValueError as e:
+                self.status.setText(f"// {e}")
+        elif kind == "code":
+            self.status.setText("// Looking up the mods ...")
+            self.ctx.load_shared(then=lambda data, t=text: self._from_code(t, data),
+                                 fail=lambda e: self.status.setText(f"// Couldn't download the shared mod list: {e}"))
+        elif kind == "published":
+            key = P.published_code(text)
+            self.status.setText(f"// Looking up {P.PUBLISHED_PREFIX}-{key} ...")
+            self.ctx.run(shared.fetch_packs, self.ctx.gh, on_done=lambda packs, t=text: self._from_published(t, key, packs),
+                         on_fail=lambda e: self.status.setText(f"// Couldn't download published packs: {e}"))
+        else:
+            self.status.setText("// That isn't a NOVA pack code or link.")
+
+    def _from_code(self, text: str, data: dict):
+        if self.link.text() != text:
+            return  # the box changed while we were downloading
+        try:
+            self._show(P.from_code(text, data))
+        except ValueError as e:
+            if "doesn't have yet" in str(e) and not self._retried:
+                self._retried = True  # the code is newer than our copy of the list: fetch the latest once
+                self.ctx.load_shared(then=lambda d, t=text: self._from_code(t, d), fresh=True)
+                return
+            self.status.setText(f"// {e}")
+
+    def _from_published(self, text: str, key: str, packs: dict):
+        if self.link.text() != text:
+            return
+        pack = packs.get(key)
+        if not isinstance(pack, dict):
+            self.status.setText(f"// No published pack {P.PUBLISHED_PREFIX}-{key}. New codes take about 5 minutes "
+                                "to reach everyone.")
             return
         try:
-            self.pack = P.decode(text)
+            self._show(P.decode(json.dumps(pack)))
         except ValueError as e:
-            self.head.setText("")
             self.status.setText(f"// {e}")
-            return
+
+    def _show(self, pack: dict):
+        self.pack = pack
         lib = self.ctx.library
         by = f"  ·  from {self.pack['by']}" if self.pack.get("by") else ""
         self.head.setText(f"{self.pack.get('title') or 'Mod pack'}  ·  {len(self.pack['mods'])} mods{by}")

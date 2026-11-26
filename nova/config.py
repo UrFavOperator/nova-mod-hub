@@ -209,6 +209,20 @@ class Settings(JsonStore):
         return self.data.get("username", "").strip()
 
     @property
+    def self_scan(self) -> bool:
+        """Search GitHub directly instead of downloading the shared mod list."""
+        return bool(self.data.get("self_scan", False))
+
+    @property
+    def developer(self) -> bool:
+        """Developer mode: publish packs with short NOVA- codes and push category fixes to the shared list."""
+        return bool(self.data.get("developer", False))
+
+    @property
+    def developer_token(self) -> str:
+        return self.data.get("developer_token", "").strip()
+
+    @property
     def nexus_key(self) -> str:
         return self.data.get("nexus_api_key", "").strip()
 
