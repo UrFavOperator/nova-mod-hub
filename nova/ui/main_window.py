@@ -403,7 +403,57 @@ class MainWindow(QMainWindow):
             if then:
                 then(data)
 
-        self.run(shared.fetch, self.gh, 0 if fresh else 3600, on_done=ok, on_fail=fail or (lambda _e: None))
+        self.run(shared.fetch, self.gh, 0 if fresh else 3600, fresh, on_done=ok, on_fail=fail or (lambda _e: None))
+
+    def post_mods(self, then=None):
+        """Developer: add installed mods missing from the shared list, rebuild it, then call then(data)."""
+        token = self.settings.developer_token
+        if not token:
+            self.notify("Add a developer token in Settings → Developer first.", error=True)
+            return
+        installed = dict(self.library.installed)
+
+        def job():
+            miss = shared.missing(shared.fetch(self.gh, fresh=True), installed)
+            if not miss:
+                return 0, False
+            shared.post_mods(token, miss)
+            return len(miss), shared.start_catalog_job(token)
+
+        def ok(res):
+            n, started = res
+            if not n:
+                self.notify("All your mods are already in the shared list.")
+                self.load_shared(then=then, fresh=True)
+            elif not started:
+                self.notify(f"Posted {n} mods — they join the shared list at its next update (within 6 hours). Give "
+                            "the developer token Actions: read and write on nova-mod-hub to make it immediate.")
+            else:
+                self.notify(f"Posted {n} mods — rebuilding the shared list, about 2 minutes ...")
+                self._start_busy(f"Rebuilding the shared list with {n} posted mods ...")
+                self._wait_for_list(installed, then, time.time() + 600)
+
+        self.run(job, on_done=ok, on_fail=lambda e: self.notify(f"Posting failed: {e}", error=True))
+
+    def _wait_for_list(self, installed: dict, then, deadline: float):
+        def check(data):
+            if not shared.missing(data, installed):
+                self._end_busy()
+                self.shared = data
+                self.notify("✔ Your mods are in the shared list — codes are ready.")
+                if then:
+                    then(data)
+            elif time.time() > deadline:
+                self._end_busy()
+                self.notify("The shared list is taking longer than usual — try again in a few minutes.", error=True)
+            else:
+                retry()
+
+        def retry():
+            QTimer.singleShot(20000, lambda: self.run(shared.fetch, self.gh, 0, True, on_done=check,
+                                                      on_fail=lambda _e: retry()))
+
+        retry()
 
     def publish_pack(self, pack: dict, then):
         token = self.settings.developer_token

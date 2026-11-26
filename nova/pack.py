@@ -100,16 +100,16 @@ def entry_mod(e: dict, known: dict[str, Mod]) -> Mod:
 # A code lists mods by their permanent number in the shared mod list (nova.shared), so it only holds numbers:
 #   10-bit checksum | format (3 bits) | username | mod count | gaps between sorted mod numbers | version picks
 # Numbers use Elias gamma coding (small numbers take few bits), then the bits are written in Crockford base32
-# (no I, L, O or U, so codes survive being read out loud) in groups of five: NV-XXXXX-XXXXX-...
+# (no I, L, O or U, so codes survive being read out loud) in groups of four: NOVA-XXXX-XXXX-...
 
-CODE_PREFIX = "NV"
-PUBLISHED_PREFIX = "NOVA"
+CODE_PREFIX = "NOVA"
+PUBLISHED_PREFIX = "PACK"  # developer-published packs stored in the shared list
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _B32_IN = {c: i for i, c in enumerate(_B32)} | {"O": 0, "I": 1, "L": 1}
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _"
 _CODE_FORMAT = 1
 _PUBLISHED_RE = re.compile(rf"\b{PUBLISHED_PREFIX}-([0-9A-Za-z]{{4,8}})\b", re.I)
-_CODE_RE = re.compile(rf"\b{CODE_PREFIX}((?:-[0-9A-Za-z]{{1,5}})+)", re.I)
+_CODE_RE = re.compile(r"\b(?:NOVA|NV)((?:-[0-9A-Za-z]{1,5})+)", re.I)  # NV-XXXXX: early test codes
 
 
 def _gamma(n: int) -> str:
@@ -156,7 +156,7 @@ def to_code(pack: dict, shared: dict) -> str | None:
             return None
         v = norm_version(e.get("v", ""))
         if v.startswith("source@"):
-            return None
+            v = ""  # a repository snapshot, not a release: the friend gets the latest
         known = versions.get(mid, [])
         if v and v not in known:
             return None
@@ -174,7 +174,7 @@ def to_code(pack: dict, shared: dict) -> str | None:
     bits += "0" * (-(len(bits) + 10) % 5)
     bits = format(_check(bits), "010b") + bits
     chars = "".join(_B32[int(bits[i:i + 5], 2)] for i in range(0, len(bits), 5))
-    return "-".join([CODE_PREFIX] + [chars[i:i + 5] for i in range(0, len(chars), 5)])
+    return "-".join([CODE_PREFIX] + [chars[i:i + 4] for i in range(0, len(chars), 4)])
 
 
 def from_code(code: str, shared: dict) -> dict:

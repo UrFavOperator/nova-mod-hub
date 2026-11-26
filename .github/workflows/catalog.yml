@@ -36,7 +36,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add catalog.json packs.json overrides.json
+          git add catalog.json packs.json overrides.json extras.json
           git diff --cached --quiet && exit 0
           git commit -q -m "Update mod list"
+          git pull -q --rebase  # a developer may have posted mods or packs while this ran
           git push -q

@@ -19,11 +19,13 @@ from . import sources as S
 from .catalog import Mod
 from .github import API, RAW, USER_AGENT, GitHub
 from .installer import release_packages
-from .pack import _B32, PUBLISHED_PREFIX, norm_version
+from .config import NOVA_REPO
+from .pack import _B32, PUBLISHED_PREFIX, norm_version, shareable
 
 CATALOG_REPO = "UrFavOperator/nova-catalog"
 CATALOG_URL = f"{RAW}/{CATALOG_REPO}/main/catalog.json"
 PACKS_URL = f"{RAW}/{CATALOG_REPO}/main/packs.json"
+CATALOG_JOB = "catalog.yml"
 FORMAT = 1
 
 
@@ -68,13 +70,25 @@ def _ref(m: Mod) -> dict:
     return ref
 
 
-def build(gh: GitHub, previous: dict | None, overrides: dict[str, str], log=print) -> dict:
-    """Scan everything and number it. Numbers and version positions never change once handed out."""
+def build(gh: GitHub, previous: dict | None, overrides: dict[str, str], extras: dict | None = None,
+          log=print) -> dict:
+    """Scan everything and number it. Numbers and version positions never change once handed out.
+
+    `extras` holds mods a developer posted from their own NOVA (extras.json), so they can go in codes even
+    when the scan doesn't find them.
+    """
     previous = previous or {}
     index: dict[str, dict] = previous.get("index", {})        # "number" -> mod ref, never reused
     numbers = {ref["id"]: int(n) for n, ref in index.items()}
     versions: dict[str, list[str]] = previous.get("versions", {})
+    posted = (extras or {}).get("mods", {})
     mods = scan(gh, use_registry=True, force=True, log=log)
+    scanned = {m.id for m in mods}
+    for mid, ex in posted.items():
+        if mid not in scanned:
+            m = Mod.from_dict(ex["mod"])
+            m.source = m.source if m.source in ("github", "nexus") else "github"
+            mods.append(m)
     for m in mods:
         if m.id in overrides:
             m.category = overrides[m.id]
@@ -99,12 +113,19 @@ def build(gh: GitHub, previous: dict | None, overrides: dict[str, str], log=prin
         for mid, found in pool.map(versions_of, codable):
             known = versions.setdefault(mid, [])
             known += [v for v in found if v not in known]  # append only: positions are part of old codes
+    for mid, ex in posted.items():
+        known = versions.setdefault(mid, [])
+        known += [v for v in ex.get("versions", []) if v not in known]
     return {"format": FORMAT, "generated_at": int(time.time()),
             "mods": [m.to_dict() for m in mods], "index": index, "versions": versions}
 
 
-def fetch(gh: GitHub, ttl: float = 3600) -> dict:
-    data = gh.get_json(CATALOG_URL, ttl=ttl)
+def fetch(gh: GitHub, ttl: float = 3600, fresh: bool = False) -> dict:
+    if fresh:  # straight from the repo: raw.githubusercontent.com can serve a copy up to 5 minutes old
+        data = json.loads(gh.get_bytes(f"{API}/repos/{CATALOG_REPO}/contents/catalog.json", ttl=0,
+                                       accept="application/vnd.github.raw+json", api=True))
+    else:
+        data = gh.get_json(CATALOG_URL, ttl=ttl)
     if data.get("format") != FORMAT:
         raise ValueError("This NOVA is too old for the shared mod list — update NOVA.")
     return data
@@ -118,16 +139,37 @@ def mods_from(data: dict) -> list[Mod]:
     return [Mod.from_dict(d) for d in data.get("mods", [])]
 
 
+def missing(data: dict, installed: dict[str, dict]) -> dict[str, dict]:
+    """Installed mods (or installed versions) the shared list can't put in a code yet."""
+    numbered = {ref["id"] for ref in data.get("index", {}).values()}
+    out = {}
+    for mid, rec in installed.items():
+        if not shareable(rec):
+            continue
+        v = norm_version(rec.get("version") or "")
+        if v.startswith("source@"):
+            v = ""  # repository snapshots go in codes as "latest"
+        if mid not in numbered or (v and v not in data.get("versions", {}).get(mid, [])):
+            mod = dict(rec["mod"])
+            mod["source"] = mod.get("source") or "github"
+            out[mid] = {"mod": mod, "versions": [v] if v else []}
+    return out
+
+
 # ---------------------------------------------------------------- developer publishing
 
-def _contents(token: str, path: str, method: str = "GET", body: dict | None = None) -> dict:
-    req = urllib.request.Request(f"{API}/repos/{CATALOG_REPO}/contents/{path}", method=method,
-                                 data=json.dumps(body).encode() if body else None,
+def _api(token: str, url: str, method: str = "GET", body: dict | None = None) -> dict:
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body else None,
                                  headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
                                           "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw else {}
+
+
+def _contents(token: str, path: str, method: str = "GET", body: dict | None = None) -> dict:
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.load(resp)
+        return _api(token, f"{API}/repos/{CATALOG_REPO}/contents/{path}", method, body)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 404):
             raise RuntimeError(f"GitHub refused ({e.code}). The developer token needs Contents: read and write on "
@@ -153,7 +195,7 @@ def _update_json(token: str, path: str, change, message: str):
 
 
 def publish_pack(token: str, pack: dict) -> str:
-    """Store `pack` in packs.json and return its short code, e.g. NOVA-K7QX."""
+    """Store `pack` in packs.json and return its short code, e.g. PACK-K7QX."""
     def add(packs):
         while True:
             key = "".join(secrets.choice(_B32) for _ in range(4))
@@ -166,3 +208,26 @@ def publish_pack(token: str, pack: dict) -> str:
 def publish_overrides(token: str, overrides: dict[str, str]) -> None:
     _update_json(token, "overrides.json", lambda data: data.update(overrides),
                  f"Category fixes ({len(overrides)})")
+
+
+def post_mods(token: str, posts: dict[str, dict]) -> None:
+    """Add mods (and versions) from this NOVA to extras.json; the next list build numbers them."""
+    def merge(extras):
+        mods = extras.setdefault("mods", {})
+        for mid, post in posts.items():
+            cur = mods.setdefault(mid, {"mod": post["mod"], "versions": []})
+            cur["mod"] = post["mod"]
+            cur["versions"] += [v for v in post["versions"] if v not in cur["versions"]]
+            cur["posted_at"] = int(time.time())
+    _update_json(token, "extras.json", merge, f"Post {len(posts)} mod{'s' if len(posts) != 1 else ''} from NOVA")
+
+
+def start_catalog_job(token: str) -> bool:
+    """Rebuild the shared list now instead of at the next 6-hourly run. False if the token can't start it."""
+    try:
+        _api(token, f"{API}/repos/{NOVA_REPO}/actions/workflows/{CATALOG_JOB}/dispatches", "POST", {"ref": "main"})
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404):
+            return False
+        raise

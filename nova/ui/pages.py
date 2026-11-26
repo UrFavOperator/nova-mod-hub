@@ -807,10 +807,13 @@ class SettingsPage(QWidget):
                                    "(slower, and uses up your GitHub request limit)")
         self.self_scan.setChecked(s.self_scan)
         self.dev_token = QLineEdit(s.developer_token, placeholderText="fine-grained token: Contents read/write on "
-                                                                      "UrFavOperator/nova-catalog")
+                                   "nova-catalog + Actions read/write on nova-mod-hub")
         self.dev_token.setEchoMode(QLineEdit.Password)
         publish_fixes = button("PUBLISH CATEGORY FIXES", tip="Send your FILE UNDER changes to everyone's mod list")
         publish_fixes.clicked.connect(ctx.publish_overrides)
+        post_mods = button("POST MY MODS", "primary",
+                           "Add your installed mods that the shared list is missing, so every pack code works")
+        post_mods.clicked.connect(lambda: ctx.post_mods())
         self.warn = QCheckBox("Warn me before installing mods that no registry has reviewed")
         self.warn.setChecked(s.data.get("warn_unreviewed", True))
         self.bep = label("", "mono", wrap=True)
@@ -855,9 +858,12 @@ class SettingsPage(QWidget):
                                         "click; without one NOVA opens the file page, you press Manual Download, "
                                         "and NOVA installs it as soon as it lands in your Downloads folder.",
                                         "sub", wrap=True), self.nexus),
-            *([section("DEVELOPER", label("Developer token — lets this NOVA publish packs with short NOVA- codes "
-                                          "and push category fixes to the shared mod list.", "sub", wrap=True),
-                       self.dev_token, hbox(publish_fixes, None))] if s.developer else []),
+            *([section("DEVELOPER", label("Developer token — lets this NOVA post mods and category fixes to the "
+                                          "shared mod list and publish PACK- codes. Needs Contents: read and write "
+                                          "on nova-catalog, plus Actions: read and write on nova-mod-hub so posts "
+                                          "show up in about 2 minutes instead of at the next 6-hourly update.",
+                                          "sub", wrap=True),
+                       self.dev_token, hbox(post_mods, publish_fixes, None))] if s.developer else []),
             hbox(save, clear, data, None),
             None, margins=(28, 24, 28, 28), spacing=16))
         scroll = QScrollArea()

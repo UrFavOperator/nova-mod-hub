@@ -76,7 +76,7 @@ class ExportPackDialog(QDialog):
         copy.setToolTip("A longer link that works for any mods, even ones newer than the shared mod list")
         copy.clicked.connect(self._copy)
         publish = _button("PUBLISH")
-        publish.setToolTip("Developer: store this pack in the shared list and get a short NOVA-XXXX code")
+        publish.setToolTip("Developer: store this pack in the shared list and get a short PACK-XXXX code")
         publish.clicked.connect(self._publish)
         publish.setVisible(ctx.settings.developer)
         save = _button("SAVE FILE…")
@@ -145,6 +145,15 @@ class ExportPackDialog(QDialog):
 
     def _show_code(self, pack: dict, data: dict):
         code = P.to_code(pack, data)
+        if code is None and self.ctx.settings.developer and self.ctx.settings.developer_token:
+            n = len(shared.missing(data, self.ctx.library.installed))
+            if self.ctx._confirm("POST TO THE SHARED LIST",
+                                 f"{n} of your mods (or their versions) aren't in the shared mod list yet, so they "
+                                 "can't go in a code.\n\nPost them now? The list rebuilds in about 2 minutes, then "
+                                 "your code is copied automatically.", "POST AND MAKE CODE"):
+                self.status.setText("// Posting your mods — the code is copied as soon as the list is rebuilt.")
+                self.ctx.post_mods(then=lambda d: self._show_code(pack, d))
+                return
         if code is None:
             self._copy()
             self.status.setText("// Some of these mods or versions are newer than the shared mod list (it updates "
@@ -193,7 +202,7 @@ class ImportPackDialog(QDialog):
         self.setMinimumWidth(640)
         clip = QApplication.clipboard().text()
         self.link = QLineEdit(text or (clip.strip() if P.code_kind(clip) else ""),
-                              placeholderText="enter a pack code (NV-… or NOVA-…) or paste a pack link")
+                              placeholderText="enter a pack code (NOVA-… or PACK-…) or paste a pack link")
         self._retried = False
         self.link.textChanged.connect(self._load)
         open_file = _button("OPEN FILE…")

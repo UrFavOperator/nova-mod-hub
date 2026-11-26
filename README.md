@@ -28,8 +28,8 @@ because of compatibility or gameplay policies. Each mod links to its original re
   Right-click a card for more actions. Sort by **Newest mods** to see what was just published.
 - **Sharing.** SHARE on a mod page (or right-click → Share link) copies a link to the mod. **Invite a friend**
   in the sidebar copies a link to download NOVA.
-- **Mod packs.** My Hangar → **EXPORT PACK** → **COPY CODE** gives a short code like `NV-VA4GN-2K088-53ZNZ`
-  (about 2 characters per mod) named after the username in Settings. A friend enters it in **IMPORT PACK** and
+- **Mod packs.** My Hangar → **EXPORT PACK** → **COPY CODE** gives a code like `NOVA-YQ4G-N2K0-88J1-…`
+  (2–3 characters per mod) named after the username in Settings. A friend enters it in **IMPORT PACK** and
   NOVA installs the same versions from each mod's GitHub page. Mods newer than the shared list fall back to a
   full `nova://pack/` link. Nexus mods go to Favorites; hand-installed files and Workshop items aren't included.
 - **Shared mod list.** `.github/workflows/catalog.yml` rebuilds the mod list every 6 hours and publishes it to the
@@ -37,9 +37,11 @@ because of compatibility or gameplay policies. Each mod links to its original re
   GitHub (Settings → GitHub has a switch to search yourself). Every GitHub/Nexus mod gets a permanent number there,
   which is what pack codes are made of. The job needs a `CATALOG_DEPLOY_KEY` secret: an SSH key with write access
   to nova-catalog.
-- **Developer mode** (`"developer": true` in settings.json) adds Settings → Developer: with a token that can write
-  to nova-catalog, PUBLISH turns a pack into a code like `NOVA-K7QX`, and PUBLISH CATEGORY FIXES shares your
-  FILE UNDER changes with everyone.
+- **Developer mode** (`"developer": true` in settings.json) adds Settings → Developer. With a token that has
+  Contents: read/write on nova-catalog and Actions: read/write on nova-mod-hub, **POST MY MODS** adds installed
+  mods or versions the shared list is missing (`extras.json`) and rebuilds it in about 2 minutes, so every code
+  works; COPY CODE offers to do this automatically. PUBLISH stores a pack under a code like `PACK-K7QX`, and
+  PUBLISH CATEGORY FIXES shares your FILE UNDER changes with everyone.
 - **NOVA updates.** NOVA checks for a newer release when it starts (Settings → NOVA → CHECK FOR UPDATES to check
   now). **UPDATE NOVA** downloads it, swaps it in and restarts. While the repo is private, the GitHub token in
   Settings needs read access to `UrFavOperator/nova-mod-hub` (fine-grained token, Contents: read-only).
