@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "NOVA"
-APP_VERSION = "1.4.1"  # bump with every release tag; the in-app updater compares against it
+APP_VERSION = "1.5.0"  # bump with every release tag; the in-app updater compares against it
 APP_TITLE = "NOVA // Nuclear Option Volunteer Archive"
 STEAM_APP_ID = "2168680"
 GAME_FOLDER = "Nuclear Option"
