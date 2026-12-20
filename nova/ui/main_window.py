@@ -20,10 +20,12 @@ from ..config import (APP_TITLE, APP_VERSION, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOA
                       data_dir, steam_launch_options)
 from ..github import GitHub
 from .. import pack as P
+from .. import game as G
 from .. import shared, updater
-from ..installer import (BEPINEX_ID, InstallError, Library, Package, pick_package, release_packages,
+from ..installer import (BEPINEX_ID, CONFIGMANAGER_ID, InstallError, Library, Package, pick_package, release_packages,
                          source_package)
 from . import theme as T
+from .gamepage import GamePage, _older
 from .icon import make_icon
 from .pages import BrowsePage, DetailPage, FavoritesPage, LibraryPage, LiveriesPage, SettingsPage
 from .widgets import CyberBackground, FadeStack, Logo, hbox, label, vbox
@@ -51,6 +53,8 @@ class MainWindow(QMainWindow):
         self.workshop_meta: dict[str, Mod] = {}  # Workshop item id -> metadata for subscribed items
         self.nova_release: dict | None = None  # newer NOVA release, once found
         self.shared: dict | None = None  # the shared mod list: permanent mod numbers for pack codes
+        self.game_info: G.GameInfo | None = None  # installed game version + Steam's builds
+        self._compat: dict[tuple, tuple[str, str]] = {}
         self._watching_download = None
 
         self.setWindowTitle(APP_TITLE)
@@ -67,7 +71,7 @@ class MainWindow(QMainWindow):
         self.nav: dict[str, QPushButton] = {}
         nav_lay = vbox(Logo(display_font), 10, spacing=2)
         for key, text in (("browse", "⌖  BROWSE"), ("liveries", "✈  LIVERIES"), ("library", "▣  MY HANGAR"),
-                          ("favorites", "♥  FAVORITES"), ("settings", "⚙  SETTINGS")):
+                          ("favorites", "♥  FAVORITES"), ("game", "◈  GAME"), ("settings", "⚙  SETTINGS")):
             b = QPushButton(text, objectName="nav", checkable=True, cursor=Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=key: self.go(k))
             self.nav_group.addButton(b)
@@ -101,12 +105,14 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self)
         self.favorites = FavoritesPage(self)
         self.settings_page = SettingsPage(self)
+        self.game_page = GamePage(self)
         self.detail = DetailPage(self)
         self.detail.back.connect(self.go_back)
-        for w in (self.browse, self.liveries, self.library_page, self.favorites, self.settings_page, self.detail):
+        for w in (self.browse, self.liveries, self.library_page, self.favorites, self.game_page, self.settings_page,
+                  self.detail):
             self.stack.addWidget(w)
         self.pages = {"browse": self.browse, "liveries": self.liveries, "library": self.library_page,
-                      "favorites": self.favorites, "settings": self.settings_page}
+                      "favorites": self.favorites, "game": self.game_page, "settings": self.settings_page}
         self._last_page = "browse"
 
         # status bar
@@ -144,6 +150,7 @@ class MainWindow(QMainWindow):
         if not self.mods or time.time() - self.scanned_at > STALE_AFTER:
             QTimer.singleShot(200, self.rescan)
         QTimer.singleShot(2500, self.load_shared)
+        QTimer.singleShot(600, self.refresh_game_info)
         if self.settings.data.get("check_nova_updates", True):
             QTimer.singleShot(4000, lambda: self.check_nova_update(quiet=True))
 
@@ -173,7 +180,10 @@ class MainWindow(QMainWindow):
         s = self.settings
         game = "✔ GAME FOUND" if s.game_dir and s.game_dir.exists() else "✖ GAME NOT SET"
         bep = "✔ BEPINEX" if s.bepinex_installed() else "✖ NO BEPINEX"
-        self.side_status.setText(f"{game}\n{bep}\n{len(self.library.installed)} MODS · "
+        info = self.game_info
+        if info and info.exists:
+            game = f"✔ GAME {info.label}" + (" (UPDATE ON STEAM)" if info.needs_update else "")
+        self.side_status.setText(f"{game}\n{bep}\n{sum(1 for k in self.library.installed if k != BEPINEX_ID)} MODS · "
                                  f"{len(self.library.workshop)} WORKSHOP\n{len(self.library.favorites)} FAVORITES")
 
     def apply_override(self, mod: Mod) -> Mod:
@@ -544,8 +554,8 @@ class MainWindow(QMainWindow):
             self.notify(f"Installing {len(items)} mods from {pack.get('title') or 'the pack'} ...{extra}")
             if not self.settings.bepinex_installed():
                 if self._confirm("BEPINEX MISSING", "This pack needs the BepInEx mod loader, which isn't installed."
-                                 "\n\nInstall BepInEx 5 first?", "INSTALL BEPINEX"):
-                    self.install_bepinex(then=lambda: self._install_chain(items))
+                                 "\n\nInstall BepInEx 5 and ConfigurationManager first?", "SET UP MOD LOADER"):
+                    self.setup_loader(then=lambda: self._install_chain(items))
                     return
             self._install_chain(items)
 
@@ -640,6 +650,8 @@ class MainWindow(QMainWindow):
         if (mod.source == "github" and not mod.registry and s.data.get("warn_unreviewed", True)
                 and not self._warn_unreviewed(mod)):
             return
+        if not self._warn_outdated(mod, pkg):
+            return
         # dependencies the registry knows about
         queue = []
         missing = []
@@ -664,8 +676,8 @@ class MainWindow(QMainWindow):
         # everything except plain mission packs is loaded through BepInEx
         if mod.category != "missions" and not s.bepinex_installed():
             if self._confirm("BEPINEX MISSING", "This mod needs the BepInEx mod loader, which isn't installed.\n\n"
-                             "Install BepInEx 5 now?", "INSTALL BEPINEX"):
-                self.install_bepinex(then=lambda: self._install_chain(queue + [(mod, pkg)]))
+                             "Install BepInEx 5 and ConfigurationManager now?", "SET UP MOD LOADER"):
+                self.setup_loader(then=lambda: self._install_chain(queue + [(mod, pkg)]))
                 return
         self._install_chain(queue + [(mod, pkg)])
 
@@ -989,28 +1001,157 @@ class MainWindow(QMainWindow):
         self.refresh_all()
 
     def install_bepinex(self, then=None):
-        if self.busy:
-            return
-        if not self.settings.game_dir:
-            self.notify("Set your game folder first.", error=True)
-            return
-        self._start_busy("Installing BepInEx 5 ...")
+        self.setup_loader(then=then)
 
-        def ok(_rec):
+    def setup_loader(self, then=None):
+        """Install BepInEx 5 + ConfigurationManager on a fresh game, or update whichever is out of date."""
+        if self.busy:
+            self.notify("Another install is running — hang on.", error=True)
+            return
+        game = self.settings.game_dir
+        if not game or not (game / GAME_EXE).exists():
+            self.notify("Set your Nuclear Option folder first.", error=True)
+            self.go("settings")
+            return
+        fresh = not self.settings.bepinex_installed()
+        cm_mod = self.mods_by_id.get(CONFIGMANAGER_ID)
+        self._start_busy("Setting up the mod loader ...")
+
+        def job(progress):
+            lib = self.library
+            done = []
+            have = G.local_info(game)
+            bep_pkg, cm_pkg = lib.latest_bepinex(), lib.latest_configmanager()
+            bep_new, cm_new = bep_pkg.version.lstrip("vV"), cm_pkg.version.lstrip("vV")
+            if not have.bepinex or _older(have.bepinex, bep_new):
+                lib.install_bepinex(progress, bep_pkg)
+                done.append(f"BepInEx {bep_new}" + (f" (was {have.bepinex})" if have.bepinex else ""))
+            rec = lib.installed.get(CONFIGMANAGER_ID)
+            if not have.configmanager or _older(have.configmanager, cm_new) or not rec:
+                lib.install_configmanager(cm_mod, progress, cm_pkg)
+                done.append(f"ConfigurationManager {cm_new}"
+                            + (f" (was {have.configmanager})" if have.configmanager and
+                               _older(have.configmanager, cm_new) else ""))
+            return done
+
+        def ok(done):
             self._end_busy()
-            self.notify("✔ BepInEx installed. Launch the game once so it can generate its files.")
-            self.settings_page.refresh()
-            self._update_side_status()
-            if not IS_WINDOWS:
-                QMessageBox.information(self, "ONE MORE STEP (LINUX)",
-                                        "In Steam, open Nuclear Option → Properties → Launch Options and set:\n\n"
-                                        'WINEDLLOVERRIDES="winhttp=n,b" %command%\n\n'
-                                        "Without it, Proton won't load BepInEx.")
+            self.notify(("✔ Installed " + ", ".join(done)) if done else "✔ Mod loader is already up to date.")
+            self._after_loader_change(fresh and bool(done))
             if then:
                 then()
 
-        self.run(self.library.install_bepinex, on_done=ok, on_progress=self._progress,
-                 on_fail=lambda e: (self._end_busy(), self.notify(f"BepInEx install failed: {e}", error=True)))
+        def fail(e):
+            self._end_busy()
+            self.notify(f"Mod loader setup failed: {e}", error=True)
+            self._after_loader_change(False)
+
+        self.run(job, on_done=ok, on_progress=self._progress, on_fail=fail)
+
+    def _after_loader_change(self, fresh: bool):
+        self.settings_page.refresh()
+        self.refresh_game_info()
+        self.refresh_all()
+        if fresh:
+            text = ("BepInEx and ConfigurationManager are installed.\n\nLaunch the game once so BepInEx can "
+                    "create its files. In game, press F1 to open mod settings.")
+            if not IS_WINDOWS and "winhttp" not in (steam_launch_options() or ""):
+                text += ("\n\nLinux / Proton: in Steam open Nuclear Option → Properties → Launch Options and set:\n\n"
+                         'WINEDLLOVERRIDES="winhttp=n,b" %command%\n\n'
+                         "Without it, Proton won't load BepInEx. "
+                         "(It's on your clipboard.)")
+                QApplication.clipboard().setText('WINEDLLOVERRIDES="winhttp=n,b" %command%')
+            QMessageBox.information(self, "MOD LOADER READY", text)
+
+    # ---------------------------------------------------------------- game version
+    def refresh_game_info(self, force: bool = False):
+        game = self.settings.game_dir
+        if force:
+            self.notify("Reading the game folder and Steam ...")
+
+        def job():
+            info = G.local_info(game)
+            if info.exists:
+                try:
+                    G.add_steam_info(info, self.gh.get_json(G.STEAM_INFO_URL, ttl=0 if force else 3600))
+                except Exception:
+                    pass
+            try:
+                loader = self.library.loader_status()
+            except Exception as e:
+                loader = {"error": str(e)}
+            return info, loader
+
+        def ok(res):
+            info, loader = res
+            first = self.game_info is None
+            self.game_info, self._compat = info, {}
+            self.game_page.loader = loader
+            self.game_page.refresh()
+            self._update_side_status()
+            self._repaint_grids()
+            if self.stack.currentWidget() is self.detail:
+                self.detail.rebuild()
+            self.library_page.refresh()
+            if force:
+                self.notify(f"Nuclear Option {info.label}." if info.exists else "Game folder not found.")
+            if first:
+                self._notice_game_update(info)
+
+        self.run(job, on_done=ok, on_fail=lambda e: self.notify(f"Couldn't read the game version: {e}", error=True))
+
+    def _notice_game_update(self, info: G.GameInfo):
+        """Tell the user once when the game moved to a new version since NOVA last looked."""
+        if not info.exists or not info.version:
+            return
+        s = self.settings
+        seen = s.data.get("seen_game_version", "")
+        s.data["seen_game_version"] = info.version
+        s.save()
+        if not seen or G.minor(seen) >= G.minor(info.version):
+            return
+        outdated = sum(1 for mid, rec in self.library.installed.items()
+                       if self.compat_installed(self.mods_by_id.get(mid) or Mod.from_dict(rec["mod"]),
+                                                rec)[0] == "outdated")
+        more = (f" {outdated} of your installed mods may be outdated — see the GAME tab." if outdated else "")
+        self.notify(f"Nuclear Option updated from {seen} to {info.version}.{more}")
+
+    def compat(self, mod: Mod, version: str = "", published: str = "", notes: str = "") -> tuple[str, str]:
+        """("ok" | "outdated" | "unknown", why) for a mod (or one version of it) against the installed game."""
+        key = (mod.id, version, published, hash(notes), mod.updated_at)
+        hit = self._compat.get(key)
+        if hit is None:
+            hit = self._compat[key] = G.compatibility(mod, self.game_info, version, published, notes)
+        return hit
+
+    def compat_installed(self, mod: Mod, rec: dict | None = None) -> tuple[str, str]:
+        """Compatibility of the version that's installed (or of the mod in general when it isn't)."""
+        rec = rec if rec is not None else self.library.installed.get(mod.id)
+        if not rec:
+            return self.compat(mod)
+        return self.compat(mod, rec.get("version", ""), rec.get("published", ""), rec.get("notes", ""))
+
+    def compat_pkg(self, mod: Mod, pkg: Package) -> tuple[str, str]:
+        return self.compat(mod, pkg.version, pkg.published, pkg.notes)
+
+    def _warn_outdated(self, mod: Mod, pkg: Package) -> bool:
+        status, why = self.compat_pkg(mod, pkg)
+        if status != "outdated" or not self.settings.data.get("warn_outdated", True):
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("MAY BE OUTDATED")
+        box.setText(f"⚠ {mod.name} {pkg.version or ''} may not be up to date with your game "
+                    f"({self.game_info.label}).\n\n{why}\n\nOutdated mods can fail to load, break features or "
+                    "crash the game. Check the mod page for a newer version first.")
+        cb = QCheckBox("Don't warn me about outdated mods again")
+        box.setCheckBox(cb)
+        ok = box.addButton("INSTALL ANYWAY", QMessageBox.AcceptRole)
+        box.addButton("CANCEL", QMessageBox.RejectRole)
+        box.exec()
+        if cb.isChecked():
+            self.settings.data["warn_outdated"] = False
+            self.settings.save()
+        return box.clickedButton() is ok
 
     def check_updates(self):
         ids = [mid for mid in self.library.installed if mid != BEPINEX_ID and not mid.startswith("local:")]

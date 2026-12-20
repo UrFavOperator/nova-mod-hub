@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QPushButton, QScrollArea, QTextBrowser, QWidget)
 
+from .. import game as G
 from .. import sources as S
 from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
 from ..config import APP_VERSION, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
@@ -403,8 +404,12 @@ class LibraryPage(GridPage):
         lib = self.ctx.library
         updates = sum(1 for mid in lib.installed if self.ctx.update_available(mid))
         missions = len(self.ctx.workshop_mods("mission"))
+        outdated = sum(1 for mid, rec in lib.installed.items()
+                       if self.ctx.compat_installed(self.ctx.mods_by_id.get(mid) or Mod.from_dict(rec["mod"]),
+                                                    rec)[0] == "outdated")
         self.subtitle.setText(f"{len(lib.installed)} mods tracked  ·  {missions} Workshop missions  ·  "
                               f"{updates} update{'s' if updates != 1 else ''} available  ·  "
+                              + (f"⚠ {outdated} may be outdated  ·  " if outdated else "") +
                               f"{_elide(str(self.ctx.settings.plugins_dir or 'game folder not set'))}")
         loose = lib.untracked_plugins()
         if loose:
@@ -496,6 +501,11 @@ class DetailPage(QWidget):
         if mod.license:
             badges.append(self._badge(mod.license, T.DIM))
         installed = lib.installed.get(mod.id)
+        status, why = ctx.compat_installed(mod, installed)
+        if status == "outdated":
+            badges.append(self._badge("⚠ MAY BE OUTDATED", T.YELLOW, why))
+        elif status == "ok":
+            badges.append(self._badge(f"UPDATED FOR GAME {G.minor_label(ctx.game_info)}", T.GREEN, why))
         if src == "workshop" and lib.is_installed(mod.id):
             badges.append(self._badge("SUBSCRIBED", T.GREEN))
         elif installed:
@@ -528,6 +538,9 @@ class DetailPage(QWidget):
             bits.append(f"updated {mod.updated_at[:10]}")
         stats = label("   ".join(bits), "mono")
         stats.setStyleSheet(f"color:{T.YELLOW};")
+        self.compat_warn = label(f"⚠ {why}" if status == "outdated" else "", "mono", wrap=True)
+        self.compat_warn.setStyleSheet(f"color:{T.YELLOW}; font-size:13px;")
+        self.compat_warn.setVisible(status == "outdated")
 
         # actions
         self.install_btn = button("INSTALL", "primary")
@@ -638,7 +651,7 @@ class DetailPage(QWidget):
         readme_panel.setLayout(vbox(label("README" if src == "github" else "DESCRIPTION", "h2"), self.readme,
                                     margins=(18, 16, 18, 16)))
 
-        head = vbox(hbox(*badges, None, spacing=6), title, author, desc, stats, 6,
+        head = vbox(hbox(*badges, None, spacing=6), title, author, desc, stats, self.compat_warn, 6,
                     hbox(*acts, spacing=8), self.version_row, self.pkg_info, spacing=8)
         right = vbox(credit_panel, self.specs_panel, None, spacing=14)
         body = hbox(vbox(readme_panel, None), right, spacing=14)
@@ -749,9 +762,15 @@ class DetailPage(QWidget):
         if self.mod.source == "nexus":
             how = ("   ·   one-click if your Nexus key is Premium" if self.ctx.settings.nexus_key
                    else "   ·   downloads through nexusmods.com, then NOVA installs it")
-        self.pkg_info.setStyleSheet(f"color:{T.YELLOW};" if pkg.from_source or pkg.note == "pre-release" else "")
+        status, why = self.ctx.compat_pkg(self.mod, pkg)
+        made = G.built_for(self.mod, pkg.version)
+        game = f"   ·   made for game {made}" if made else ""
+        self.pkg_info.setStyleSheet(f"color:{T.YELLOW};" if pkg.from_source or pkg.note == "pre-release"
+                                    or status == "outdated" else "")
         self.pkg_info.setText(f"PACKAGE  {pkg.filename}{size}   ·   {pkg.note}"
-                              f"{'   ·   sha256 verified' if pkg.sha256 else ''}{req}{how}")
+                              f"{'   ·   sha256 verified' if pkg.sha256 else ''}{game}{req}{how}")
+        self.compat_warn.setText(f"⚠ {why}" if status == "outdated" else "")  # follows the picked version
+        self.compat_warn.setVisible(status == "outdated")
 
 
 # ------------------------------------------------------------------ settings
@@ -817,8 +836,11 @@ class SettingsPage(QWidget):
         self.warn = QCheckBox("Warn me before installing mods that no registry has reviewed")
         self.warn.setChecked(s.data.get("warn_unreviewed", True))
         self.bep = label("", "mono", wrap=True)
-        self.bep_btn = button("INSTALL BEPINEX 5", "primary")
-        self.bep_btn.clicked.connect(ctx.install_bepinex)
+        self.bep_btn = button("SET UP MOD LOADER", "primary",
+                              "Install or update BepInEx 5 and ConfigurationManager")
+        self.bep_btn.clicked.connect(lambda: ctx.setup_loader())
+        self.outdated_warn = QCheckBox("Warn me before installing mods made for an older game version")
+        self.outdated_warn.setChecked(s.data.get("warn_outdated", True))
         save = button("SAVE SETTINGS", "primary")
         save.clicked.connect(self._save)
         clear = button("CLEAR CACHE", "danger")
@@ -853,7 +875,7 @@ class SettingsPage(QWidget):
                     hbox(self.primary, self.accent, spacing=14), hbox(*preset_btns, None, reset, spacing=6)),
             section("GITHUB", label("Personal access token (no scopes needed)", "sub"), self.token,
                     self.self_scan, label("Extra search queries (only used when searching GitHub yourself)", "sub"),
-                    self.queries, self.registry, self.warn),
+                    self.queries, self.registry, self.warn, self.outdated_warn),
             section("NEXUS MODS", label("Personal API key. With a Premium account NOVA installs Nexus files in one "
                                         "click; without one NOVA opens the file page, you press Manual Download, "
                                         "and NOVA installs it as soon as it lands in your Downloads folder.",
@@ -905,10 +927,10 @@ class SettingsPage(QWidget):
             self.bep.setText("Game folder not set.")
         elif s.bepinex_installed():
             self.bep.setText(f"✔ BepInEx detected in {s.game_dir / 'BepInEx'}")
-            self.bep_btn.setText("REINSTALL BEPINEX 5")
+            self.bep_btn.setText("UPDATE / REPAIR MOD LOADER")
         else:
             self.bep.setText("✖ BepInEx is not installed. Code mods (DLLs) and Blueprinter aircraft need it.")
-            self.bep_btn.setText("INSTALL BEPINEX 5")
+            self.bep_btn.setText("SET UP MOD LOADER")
 
     def _browse_game(self):
         d = QFileDialog.getExistingDirectory(self, "Select the Nuclear Option folder", self.game.text())
@@ -940,6 +962,7 @@ class SettingsPage(QWidget):
         s.data["extra_queries"] = [q.strip() for q in self.queries.toPlainText().splitlines() if q.strip()]
         s.data["use_registry"] = self.registry.isChecked()
         s.data["warn_unreviewed"] = self.warn.isChecked()
+        s.data["warn_outdated"] = self.outdated_warn.isChecked()
         s.save()
         self.ctx.gh.token = s.token
         self.refresh()

@@ -7,6 +7,21 @@ because of compatibility or gameplay policies. Each mod links to its original re
 
 ## Features
 
+- **Game tab.** Shows the installed Nuclear Option version (read from the game files, e.g. `0.35`), the Steam
+  build and Steam's name for it (`0.35.1`, or `0.35.1+` for a later hotfix), whether Steam has a newer build,
+  when this game version came out, and the Unity version. It also shows the mod loader's state and what
+  BepInEx reported the last time the game ran: plugins loaded, errors, and mods that say they target another
+  game version.
+- **Mod loader setup.** **SET UP MOD LOADER** (Game tab or Settings) installs BepInEx 5 and ConfigurationManager
+  (F1 in game) on a fresh game, or updates whichever is out of date. Plugins, configs and patchers are kept;
+  duplicate ConfigurationManager copies are replaced. On Linux it checks the Proton launch option and copies it
+  for you if it's missing.
+- **Outdated mod warnings.** Mods that may not work with the installed game get a **⚠ OUTDATED** badge, a
+  warning on their page, a count in My Hangar and the Game tab, and a prompt before installing (turn it off in
+  Settings). A version counts as up to date when its release notes name the current game version or it was
+  released after that version came out; otherwise NOVA falls back to the registry's "built for" version and the
+  mod's last change. Liveries, missions and Workshop items aren't flagged. When the game updates to a new
+  version, NOVA tells you how many installed mods may be affected.
 - **GitHub discovery.** NOVA runs several GitHub searches (names, descriptions, topics and READMEs). Repos that
   only mention the game in their README are kept only after NOVA reads that README and confirms it's a mod.
   You can add your own searches in Settings.
@@ -43,7 +58,7 @@ because of compatibility or gameplay policies. Each mod links to its original re
   works; COPY CODE offers to do this automatically. PUBLISH stores a pack under a code like `PACK-K7QX`, and
   PUBLISH CATEGORY FIXES shares your FILE UNDER changes with everyone.
 - **NOVA updates.** NOVA checks for a newer release when it starts (Settings → NOVA → CHECK FOR UPDATES to check
-  now). **UPDATE NOVA** downloads it, swaps it in and restarts. While the repo is private, the GitHub token in
+  now). **UPDATE NOVA** downloads it, swaps it in and restarts. If the repo is private, the GitHub token in
   Settings needs read access to `UrFavOperator/nova-mod-hub` (fine-grained token, Contents: read-only).
 - **Mod pages.** Each page shows an image gallery (from the README, release notes, release image assets and the
   registry), the README, author credits with links, the original GitHub link, and **aircraft specs** when the
@@ -55,7 +70,7 @@ because of compatibility or gameplay policies. Each mod links to its original re
   - NOVA records every file it places, so uninstalling removes exactly those files.
   - SHA-256 is checked whenever the author or registry published a hash.
   - Dependencies such as Blueprinter are offered and installed first.
-  - If BepInEx 5 is missing, NOVA can install it.
+  - If BepInEx 5 is missing, NOVA offers to set up the mod loader first.
 - **My Hangar.** Shows everything you installed, checks for updates, opens the plugins and missions folders,
   and lists anything in `plugins` that you installed by hand.
 - **Favorites.** Click ♡ on any card, installed or not, then browse your favorites with the same search and
@@ -128,7 +143,8 @@ nova/
   config.py      paths, settings, Steam/Proton game detection
   github.py      GitHub REST + raw client with disk cache and rate-limit handling
   catalog.py     discovery, relevance filter, categoriser, README image/spec parsing
-  installer.py   package selection, download, verify, place, uninstall, BepInEx
+  installer.py   package selection, download, verify, place, uninstall, BepInEx + ConfigurationManager
+  game.py        installed game version, Steam builds, mod-vs-game compatibility
   ui/            PySide6 interface (theme, painted widgets, pages, main window)
 packaging/       PyInstaller build, Inno Setup script, Linux installer
 ```

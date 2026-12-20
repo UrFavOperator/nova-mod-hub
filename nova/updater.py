@@ -26,7 +26,7 @@ def latest_release(gh: GitHub) -> dict:
     try:
         return gh.get_json(f"{API}/repos/{NOVA_REPO}/releases/latest", ttl=600)
     except NotFound:
-        raise UpdateError("GitHub can't find NOVA's releases. The NOVA repo is private, so the GitHub token in "
+        raise UpdateError("GitHub can't find NOVA's releases. If the NOVA repo is private, the GitHub token in "
                           f"Settings needs read access to {NOVA_REPO}.") from None
 
 

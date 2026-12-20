@@ -320,6 +320,8 @@ class CardDelegate(QStyledItemDelegate):
             badges.append(("REGISTRY", T.CYAN))
         if mod.archived:
             badges.append(("ARCHIVED", T.YELLOW))
+        if self.ctx.compat_installed(mod)[0] == "outdated":
+            badges.append(("⚠ OUTDATED", T.YELLOW))
         bx = r.left() + 12
         p.setFont(mono)
         for text, col in badges:

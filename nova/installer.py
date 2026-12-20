@@ -20,6 +20,7 @@ PACKAGE_EXTS = (".zip", ".7z", ".nobp", ".dll")
 MAX_UNPACKED = 4 * 1024 ** 3  # refuse zip bombs
 _SKIP_ASSET = re.compile(r"(source|src|debug|symbols|\.pdb|server)", re.I)
 BEPINEX_ID = "bepinex/bepinex"
+CONFIGMANAGER_ID = "bepinex/bepinex.configurationmanager"
 
 
 class InstallError(Exception):
@@ -40,12 +41,13 @@ class Package:
     nexus_file: str = ""   # Nexus file id (url is resolved at install time)
     size: int = 0
     title: str = ""
+    notes: str = ""        # release notes (GitHub release body)
 
     @property
     def label(self) -> str:
         parts = [self.version or "latest", self.title or self.filename]
         if self.published:
-            parts.append(self.published)
+            parts.append(self.published[:10])
         parts.append(self.note)
         return "  ·  ".join(p for p in parts if p)
 
@@ -70,6 +72,16 @@ def _registry_packages(mod: Mod) -> list[Package]:
 def release_packages(mod: Mod, releases: list[dict]) -> list[Package]:
     """Every installable version: registry artifacts, then each GitHub release's assets, newest first."""
     out = _registry_packages(mod)
+    # registry entries don't carry dates or notes; borrow them from the matching GitHub release
+    by_tag = {(rel.get("tag_name") or "").lstrip("vV"): rel for rel in releases if not rel.get("draft")}
+    for p in out:
+        rel = by_tag.get(p.version.lstrip("vV"))
+        if rel is None:
+            rel = next((r for r in releases if any(a.get("name", "").lower() == p.filename.lower()
+                                                     for a in r.get("assets", []))), None)
+        if rel:
+            p.published = rel.get("published_at") or ""
+            p.notes = f"{rel.get('name') or ''}\n{(rel.get('body') or '')[:4000]}"
     known = {(p.version.lstrip("vV"), p.filename.lower()) for p in out}
     for rel in releases:
         if rel.get("draft"):
@@ -85,7 +97,8 @@ def release_packages(mod: Mod, releases: list[dict]) -> list[Package]:
                                rel.get("tag_name") or rel.get("name") or "",
                                digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
                                note="pre-release" if rel.get("prerelease") else "GitHub release",
-                               published=(rel.get("published_at") or "")[:10]))
+                               published=rel.get("published_at") or "",
+                               notes=f"{rel.get('name') or ''}\n{(rel.get('body') or '')[:4000]}"))
     return out
 
 
@@ -271,8 +284,16 @@ class Library:
         Matched entries are recorded under that mod (so they show as installed and can be updated);
         anything unrecognised is tracked as a local mod. Records whose files are all gone are dropped.
         """
-        gone = [mid for mid, rec in self.installed.items()
-                if mid != BEPINEX_ID and rec.get("files") and not any(Path(f).exists() for f in rec["files"])]
+        pd = self.settings.plugins_dir
+
+        def missing(rec) -> bool:
+            files = [Path(f) for f in rec.get("files", [])]
+            if not files:
+                return False
+            # a mod whose plugin files are gone is gone, even if a patcher or mission file was left behind
+            plugin_files = [f for f in files if pd and _inside(pd, f)]
+            return not any(f.exists() for f in (plugin_files or files))
+        gone = [mid for mid, rec in self.installed.items() if mid != BEPINEX_ID and missing(rec)]
         for mid in gone:
             del self.installed[mid]
         index: dict[str, list[Mod]] = {}
@@ -330,7 +351,8 @@ class Library:
         finally:
             shutil.rmtree(work, ignore_errors=True)
         rec = {"version": pkg.version, "filename": pkg.filename, "files": [str(f) for f in files],
-               "installed_at": time.time(), "from_source": pkg.from_source, "mod": mod.to_dict()}
+               "installed_at": time.time(), "from_source": pkg.from_source, "mod": mod.to_dict(),
+               "published": pkg.published, "notes": pkg.notes[:2000]}
         self.installed[mod.id] = rec
         self.store.save()
         return rec
@@ -446,44 +468,114 @@ class Library:
                 pass
         self.store.save()
 
-    # ---------------------------------------------------------------- BepInEx
-    def install_bepinex(self, progress=None) -> dict:
-        rels = self.gh.get_json(f"{API}/repos/BepInEx/BepInEx/releases?per_page=20", ttl=6 * 3600)
+    # ---------------------------------------------------------------- BepInEx + ConfigurationManager
+    def latest_bepinex(self) -> Package:
+        """Newest stable BepInEx 5 for Windows x64 (Nuclear Option runs the Windows build, also under Proton)."""
+        rels = self.gh.get_json(f"{API}/repos/BepInEx/BepInEx/releases?per_page=20", ttl=3600)
         for rel in rels:
-            if rel.get("prerelease") or not (rel.get("tag_name") or "").startswith("v5"):
+            if rel.get("prerelease") or rel.get("draft") or not (rel.get("tag_name") or "").startswith("v5"):
                 continue
             for a in rel.get("assets", []):
                 n = a["name"].lower()
                 if "win" in n and "x64" in n and n.endswith(".zip"):
-                    mod = Mod(id=BEPINEX_ID, owner="BepInEx", repo="BepInEx", name="BepInEx 5",
-                              html_url="https://github.com/BepInEx/BepInEx", category="tools",
-                              authors=["BepInEx"])
-                    pkg = Package(a["browser_download_url"], a["name"], rel["tag_name"])
-                    game = self.settings.game_dir
-                    if not game:
-                        raise InstallError("Game folder not set.")
-                    work = Path(tempfile.mkdtemp(prefix="dl-", dir=cache_dir()))
-                    try:
-                        f = work / a["name"]
-                        self.gh.download(pkg.url, f, lambda d, t: progress and progress("Downloading BepInEx", d, t))
-                        with zipfile.ZipFile(f) as zf:
-                            placed = []
-                            for m in zf.infolist():
-                                if m.is_dir():
-                                    continue
-                                dest = game / m.filename
-                                if not _inside(game, dest):
-                                    raise InstallError("Unsafe path in BepInEx archive.")
-                                dest.parent.mkdir(parents=True, exist_ok=True)
-                                with zf.open(m) as src, open(dest, "wb") as out:
-                                    shutil.copyfileobj(src, out)
-                                placed.append(str(dest))
-                    finally:
-                        shutil.rmtree(work, ignore_errors=True)
-                    (game / "BepInEx" / "plugins").mkdir(parents=True, exist_ok=True)
-                    rec = {"version": pkg.version, "filename": pkg.filename, "files": placed,
-                           "installed_at": time.time(), "mod": mod.to_dict()}
-                    self.installed[BEPINEX_ID] = rec
-                    self.store.save()
-                    return rec
+                    digest = a.get("digest") or ""
+                    return Package(a["browser_download_url"], a["name"], rel["tag_name"],
+                                   digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
+                                   published=(rel.get("published_at") or "")[:10])
         raise InstallError("Could not find a BepInEx 5 Windows x64 release.")
+
+    def latest_configmanager(self) -> Package:
+        rels = self.gh.get_json(f"{API}/repos/BepInEx/BepInEx.ConfigurationManager/releases?per_page=10", ttl=3600)
+        for rel in rels:
+            if rel.get("prerelease") or rel.get("draft"):
+                continue
+            for a in rel.get("assets", []):
+                n = a["name"].lower()
+                if "bepinex5" in n and n.endswith(".zip"):
+                    digest = a.get("digest") or ""
+                    return Package(a["browser_download_url"], a["name"], rel["tag_name"],
+                                   digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
+                                   note="GitHub release", published=(rel.get("published_at") or "")[:10])
+        raise InstallError("Could not find a ConfigurationManager release for BepInEx 5.")
+
+    def install_bepinex(self, progress=None, pkg: Package | None = None) -> dict:
+        """Install BepInEx 5, or update it in place. Plugins, configs and patchers are left alone."""
+        game = self.settings.game_dir
+        if not game or not (game / "NuclearOption.exe").exists():
+            raise InstallError("Game folder not set. Choose your Nuclear Option folder in Settings.")
+        pkg = pkg or self.latest_bepinex()
+        mod = Mod(id=BEPINEX_ID, owner="BepInEx", repo="BepInEx", name="BepInEx 5",
+                  html_url="https://github.com/BepInEx/BepInEx", category="tools", authors=["BepInEx"])
+        work = Path(tempfile.mkdtemp(prefix="dl-", dir=cache_dir()))
+        try:
+            f = work / _safe_name(pkg.filename)
+            self.gh.download(pkg.url, f, lambda d, t: progress and progress("Downloading BepInEx", d, t))
+            if pkg.sha256 and hashlib.sha256(f.read_bytes()).hexdigest().lower() != pkg.sha256.lower():
+                raise InstallError("Checksum mismatch: the BepInEx download does not match the published hash.")
+            if progress:
+                progress("Installing BepInEx", 0, 0)
+            with zipfile.ZipFile(f) as zf:
+                members = [m for m in zf.infolist() if not m.is_dir()]
+                if not any(m.filename.lower() == "bepinex/core/bepinex.dll" for m in members):
+                    raise InstallError("The BepInEx download doesn't look like BepInEx.")
+                for m in members:
+                    if not _inside(game, game / m.filename):
+                        raise InstallError("Unsafe path in BepInEx archive.")
+                # an update replaces the loader itself; drop old core files so no stale DLL lingers
+                core = game / "BepInEx" / "core"
+                if core.is_dir():
+                    for old in core.iterdir():
+                        if old.is_file():
+                            old.unlink()
+                placed = []
+                for m in members:
+                    dest = game / m.filename
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(m) as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    placed.append(str(dest))
+        except zipfile.BadZipFile:
+            raise InstallError("The BepInEx download is not a valid zip archive.") from None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        for sub in ("plugins", "patchers", "config"):
+            (game / "BepInEx" / sub).mkdir(parents=True, exist_ok=True)
+        rec = {"version": pkg.version, "filename": pkg.filename, "files": placed,
+               "installed_at": time.time(), "mod": mod.to_dict()}
+        self.installed[BEPINEX_ID] = rec
+        self.store.save()
+        return rec
+
+    def install_configmanager(self, mod: Mod | None = None, progress=None, pkg: Package | None = None) -> dict:
+        """Install or update ConfigurationManager (F1 in game opens every mod's settings)."""
+        pkg = pkg or self.latest_configmanager()
+        mod = mod or Mod(id=CONFIGMANAGER_ID, owner="BepInEx", repo="BepInEx.ConfigurationManager",
+                         name="BepInEx.ConfigurationManager", category="tools", authors=["BepInEx"],
+                         html_url="https://github.com/BepInEx/BepInEx.ConfigurationManager")
+        # other copies (hand installs, older layouts) would load twice; replace them
+        for mid, rec in list(self.installed.items()):
+            if mid != mod.id and any(Path(f).name == "ConfigurationManager.dll" for f in rec.get("files", [])):
+                self.uninstall(mid)
+        pd = self.settings.plugins_dir
+        if pd and pd.is_dir():
+            ours = {Path(f).resolve() for rec in self.installed.values() for f in rec.get("files", [])}
+            for dll in pd.rglob("ConfigurationManager.dll"):
+                if dll.resolve() not in ours:
+                    for extra in dll.parent.glob("ConfigurationManager*"):
+                        extra.unlink()
+        return self.install(mod, pkg, progress)
+
+    def loader_status(self) -> dict:
+        """Installed vs. newest BepInEx and ConfigurationManager (network: GitHub, cached for an hour)."""
+        from .game import bepinex_version, configmanager_version
+        game = self.settings.game_dir
+        have_bep = bepinex_version(game) if game and (game / "BepInEx" / "core").is_dir() else ""
+        have_cm = configmanager_version(game) if game else ""
+        out = {"bepinex": have_bep, "configmanager": have_cm, "bepinex_latest": "", "configmanager_latest": "",
+               "error": ""}
+        try:
+            out["bepinex_latest"] = self.latest_bepinex().version.lstrip("vV")
+            out["configmanager_latest"] = self.latest_configmanager().version.lstrip("vV")
+        except Exception as e:  # offline: still report what's installed
+            out["error"] = str(e)
+        return out
