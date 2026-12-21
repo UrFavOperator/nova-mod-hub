@@ -200,6 +200,15 @@ class Settings(JsonStore):
         return self.game_dir / "BepInEx" / "plugins" if self.game_dir else None
 
     @property
+    def fav_creators(self) -> dict[str, str]:
+        """creator key -> display name"""
+        return self.data.setdefault("fav_creators", {})
+
+    @property
+    def blocked_creators(self) -> dict[str, str]:
+        return self.data.setdefault("blocked_creators", {})
+
+    @property
     def token(self) -> str:
         return self.data.get("github_token", "").strip()
 

@@ -312,6 +312,13 @@ class CardDelegate(QStyledItemDelegate):
 
         # status badges along the image's bottom edge
         badges = []
+        lvl = self.ctx.report_level(mod)
+        if lvl == "confirmed":
+            badges.append(("☣ MALICIOUS", T.RED))
+        elif lvl == "malicious":
+            badges.append(("☣ REPORTED", T.RED))
+        elif lvl == "suspect":
+            badges.append(("⚠ REPORTED", T.YELLOW))
         if mod.source in T.SOURCE_COLORS:
             badges.append((SOURCE_LABEL[mod.source], T.SOURCE_COLORS[mod.source]))
         if self.ctx.library.is_installed(mod.id):
@@ -322,6 +329,8 @@ class CardDelegate(QStyledItemDelegate):
             badges.append(("ARCHIVED", T.YELLOW))
         if self.ctx.compat_installed(mod)[0] == "outdated":
             badges.append(("⚠ OUTDATED", T.YELLOW))
+        if lvl == "bugs":
+            badges.append(("🐞 BUGS", T.YELLOW))
         bx = r.left() + 12
         p.setFont(mono)
         for text, col in badges:
@@ -343,9 +352,10 @@ class CardDelegate(QStyledItemDelegate):
         y += 22
         af = QFont(self.ctx.mono_font, 9)
         p.setFont(af)
-        p.setPen(QColor(T.CYAN))
+        fav_creator = self.ctx.creator_state(mod) == "fav"
+        p.setPen(QColor(T.YELLOW if fav_creator else T.CYAN))
         p.drawText(QRect(x, y, w, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   QFontMetrics(af).elidedText("by " + mod.owner, Qt.ElideRight, w))
+                   QFontMetrics(af).elidedText(("★ " if fav_creator else "") + "by " + mod.owner, Qt.ElideRight, w))
         y += 22
         df = QFont(self.ctx.display_font, 9)
         p.setFont(df)

@@ -22,6 +22,17 @@ because of compatibility or gameplay policies. Each mod links to its original re
   released after that version came out; otherwise NOVA falls back to the registry's "built for" version and the
   mod's last change. Liveries, missions and Workshop items aren't flagged. When the game updates to a new
   version, NOVA tells you how many installed mods may be affected.
+- **Player reports.** **⚑ REPORT A PROBLEM** on a mod page (or right-click a card) reports a mod as malicious
+  or as having a known bug. Each report is a public issue on
+  [nova-catalog](https://github.com/UrFavOperator/nova-catalog/issues), so it needs a GitHub account and each
+  account counts once per mod. A workflow tallies them into `reports.json`; every NOVA shows the counts on cards
+  and mod pages, lists the reports, warns before installing a reported mod and tells you if one you installed gets
+  reported. One or two reports show as unverified; three or more, or a maintainer's `confirmed` label, show as
+  malicious. Close your issue to take a report back. NOVA opens the pre-filled issue in your browser; with a
+  GitHub token in Settings that has the `public_repo` scope, it files the report directly.
+- **Favorite and block creators.** ☆ FAVORITE CREATOR / ⊘ BLOCK CREATOR on a mod page (or right-click a card).
+  Favorite creators get a ★ on their mods and a **★ FAVORITE CREATORS** filter in the archive and liveries.
+  Blocked creators' mods are hidden there (installed ones stay in My Hangar). Manage both in Settings → Creators.
 - **GitHub discovery.** NOVA runs several GitHub searches (names, descriptions, topics and READMEs). Repos that
   only mention the game in their README are kept only after NOVA reads that README and confirms it's a mod.
   You can add your own searches in Settings.
@@ -145,6 +156,8 @@ nova/
   catalog.py     discovery, relevance filter, categoriser, README image/spec parsing
   installer.py   package selection, download, verify, place, uninstall, BepInEx + ConfigurationManager
   game.py        installed game version, Steam builds, mod-vs-game compatibility
+  reports.py     player reports: filing them as nova-catalog issues and tallying them
+  build_reports.py  python -m nova.build_reports: writes reports.json (run by nova-catalog's workflow)
   ui/            PySide6 interface (theme, painted widgets, pages, main window)
 packaging/       PyInstaller build, Inno Setup script, Linux installer
 ```

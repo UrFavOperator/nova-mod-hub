@@ -130,6 +130,15 @@ class Mod:
         return cls(**known)
 
 
+def creator_key(mod: Mod) -> str:
+    """Who made a mod, as NOVA remembers favorite/blocked creators: per site, since names differ across sites."""
+    if mod.source == "local" or mod.id.startswith("local:"):
+        return ""
+    who = mod.creator_id if mod.source == "workshop" and mod.creator_id else mod.owner
+    who = (who or "").strip().lower()
+    return f"{mod.source}:{who}" if who else ""
+
+
 def mod_id(owner: str, repo: str) -> str:
     return f"{owner}/{repo}".lower()
 

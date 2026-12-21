@@ -1,6 +1,7 @@
 """Browse / Library / Favorites grids, the mod detail view and settings."""
 from __future__ import annotations
 
+import html
 import time
 from pathlib import Path
 
@@ -11,8 +12,9 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QPushButton, QScrollArea, QTextBrowser, QWidget)
 
 from .. import game as G
+from .. import reports as R
 from .. import sources as S
-from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
+from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod, creator_key
 from ..config import APP_VERSION, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
 from ..installer import nexus_packages, pick_package, release_packages, source_package
 from . import theme as T
@@ -51,6 +53,7 @@ class GridPage(QWidget):
     """
 
     show_cats = True
+    hide_blocked = False  # pages that browse other people's mods hide blocked creators
 
     def __init__(self, ctx, title: str, empty_text: str):
         super().__init__()
@@ -92,6 +95,25 @@ class GridPage(QWidget):
         self._remote_ids: set[str] = set()
         self._remote_loading = False
         self.grid.verticalScrollBar().valueChanged.connect(self._maybe_more)
+        self.hidden = 0
+        self.fav_only = None
+        if self.hide_blocked:
+            self.fav_only = QPushButton("★  FAVORITE CREATORS", objectName="chip", checkable=True,
+                                        cursor=Qt.PointingHandCursor)
+            self.fav_only.setToolTip("Only show mods by creators you marked as favorites")
+            self.fav_only.toggled.connect(lambda _: self.refresh())
+            self.actions.addWidget(self.fav_only)
+
+    def keep(self, m: Mod) -> bool:
+        """Blocked creators and the FAVORITE CREATORS filter."""
+        if not self.hide_blocked:
+            return True
+        if self.ctx.is_blocked(m):
+            return False
+        return not (self.fav_only and self.fav_only.isChecked()) or self.ctx.creator_state(m) == "fav"
+
+    def hidden_note(self) -> str:
+        return f"  ·  ⊘ {self.hidden} hidden from blocked creators" if self.hidden else ""
 
     def _typed(self, _):
         # live Workshop searches hit the network, so wait for a pause in typing
@@ -116,6 +138,8 @@ class GridPage(QWidget):
             return
         self._remote_key = None
         mods = self.source()
+        self.hidden = sum(1 for m in mods if self.ctx.is_blocked(m)) if self.hide_blocked else 0
+        mods = [m for m in mods if self.keep(m)]
         q = self.search.text().strip().lower()
         if q:
             terms = q.split()
@@ -147,13 +171,14 @@ class GridPage(QWidget):
 
     # ---------------------------------------------------------------- live Workshop paging
     def _remote_refresh(self, q: dict):
-        key = repr(sorted(q.items()))
+        key = repr(sorted(q.items())) + repr(bool(self.fav_only and self.fav_only.isChecked()))
         if key == self._remote_key:
             self.grid.viewport().update()
             return
         self._remote_key = key
         self._remote_page = self._remote_total = 0
         self._remote_ids = set()
+        self.hidden = 0
         self.grid.set_mods([])
         self.empty.setText("// QUERYING THE STEAM WORKSHOP ...")
         self.empty.show()
@@ -176,6 +201,8 @@ class GridPage(QWidget):
             self._remote_page, self._remote_total = page, total
             new = [self.ctx.apply_override(m) for m in mods if m.id not in self._remote_ids]
             self._remote_ids |= {m.id for m in new}
+            self.hidden += sum(1 for m in new if self.ctx.is_blocked(m))
+            new = [m for m in new if self.keep(m)]
             self.grid.append_mods(new)
             self.empty.setVisible(not self._remote_ids)
             self.empty.setText("// NO WORKSHOP ITEMS MATCH")
@@ -201,6 +228,8 @@ class GridPage(QWidget):
 
 
 class BrowsePage(GridPage):
+    hide_blocked = True
+
     def __init__(self, ctx):
         super().__init__(ctx, "MOD ARCHIVE", "// SCANNING GITHUB, NEXUS MODS AND THE STEAM WORKSHOP ...")
         self.src = QComboBox()
@@ -226,7 +255,7 @@ class BrowsePage(GridPage):
 
     def on_remote_loaded(self, total):
         self.subtitle.setText(f"{total:,} Workshop items (missions and more)  ·  live from steamcommunity.com"
-                              f"  ·  liveries live in the LIVERIES tab")
+                              f"  ·  liveries live in the LIVERIES tab{self.hidden_note()}")
 
     def refresh(self):
         super().refresh()
@@ -237,13 +266,15 @@ class BrowsePage(GridPage):
             n[m.source] = n.get(m.source, 0) + 1
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.ctx.scanned_at)) if self.ctx.scanned_at else "never"
         self.subtitle.setText(f"{len(self.ctx.mods)} mods indexed  ·  {n['github']} GitHub · {n['nexus']} Nexus · "
-                              f"{n['workshop']} top Workshop  ·  nothing filtered by policy  ·  last scan {when}")
+                              f"{n['workshop']} top Workshop  ·  nothing filtered by policy  ·  last scan {when}"
+                              f"{self.hidden_note()}")
 
 
 class LiveriesPage(GridPage):
     """Workshop liveries grouped by the aircraft they paint."""
 
     show_cats = False
+    hide_blocked = True
     MODES = [("browse", "BROWSE WORKSHOP"), ("installed", "INSTALLED"), ("favorites", "FAVORITES")]
 
     def __init__(self, ctx):
@@ -282,6 +313,9 @@ class LiveriesPage(GridPage):
                            "installed": "// NO LIVERIES SUBSCRIBED — BROWSE THE WORKSHOP AND HIT SUBSCRIBE",
                            "favorites": "// NO FAVORITE LIVERIES YET — HIT ♡ ON ANY LIVERY"}[mode]
         self.refresh()
+
+    def keep(self, m: Mod) -> bool:
+        return super().keep(m) if self.mode == "browse" else True  # never hide what you already have
 
     def plane(self) -> str:
         item = self.planes.currentItem()
@@ -342,7 +376,7 @@ class LiveriesPage(GridPage):
     def on_remote_loaded(self, total):
         plane = self.plane() or "every aircraft"
         self.subtitle.setText(f"{total:,} Workshop liveries for {plane}  ·  subscribe in Steam, "
-                              f"NOVA picks them up automatically")
+                              f"NOVA picks them up automatically{self.hidden_note()}")
 
     def refresh(self):
         self._fill_planes()
@@ -407,8 +441,11 @@ class LibraryPage(GridPage):
         outdated = sum(1 for mid, rec in lib.installed.items()
                        if self.ctx.compat_installed(self.ctx.mods_by_id.get(mid) or Mod.from_dict(rec["mod"]),
                                                     rec)[0] == "outdated")
+        reported = sum(1 for mid in lib.installed
+                       if R.level(self.ctx.reports.get(mid)) in ("confirmed", "malicious", "suspect"))
         self.subtitle.setText(f"{len(lib.installed)} mods tracked  ·  {missions} Workshop missions  ·  "
                               f"{updates} update{'s' if updates != 1 else ''} available  ·  "
+                              + (f"☣ {reported} reported malicious  ·  " if reported else "")
                               + (f"⚠ {outdated} may be outdated  ·  " if outdated else "") +
                               f"{_elide(str(self.ctx.settings.plugins_dir or 'game folder not set'))}")
         loose = lib.untracked_plugins()
@@ -500,6 +537,18 @@ class DetailPage(QWidget):
             badges.append(self._badge("ARCHIVED", T.YELLOW))
         if mod.license:
             badges.append(self._badge(mod.license, T.DIM))
+        report = ctx.report_of(mod)
+        lvl = R.level(report)
+        if lvl == "confirmed":
+            badges.insert(0, self._badge("☣ CONFIRMED MALICIOUS", T.RED, R.summary(report)))
+        elif lvl == "malicious":
+            badges.insert(0, self._badge(f"☣ REPORTED MALICIOUS ×{report['malicious']}", T.RED, R.summary(report)))
+        elif lvl == "suspect":
+            badges.insert(0, self._badge(f"⚠ REPORTED ×{report['malicious']} (UNVERIFIED)", T.YELLOW,
+                                         R.summary(report)))
+        if report and report.get("bug"):
+            badges.append(self._badge(f"🐞 {report['bug']} KNOWN BUG{'S' if report['bug'] != 1 else ''}", T.YELLOW,
+                                      "Open bug reports from players — see PLAYER REPORTS below."))
         installed = lib.installed.get(mod.id)
         status, why = ctx.compat_installed(mod, installed)
         if status == "outdated":
@@ -520,8 +569,23 @@ class DetailPage(QWidget):
         link = profile_url(mod, mod.owner)
         who = (f'<a style="color:{T.CYAN}; text-decoration:none" href="{link}">@{mod.owner}</a>' if link
                else f'<span style="color:{T.CYAN}">{mod.owner}</span>')
-        author = label(f'{who} <span style="color:{T.DIM}">{where}</span>', "link")
+        star = f'<span style="color:{T.YELLOW}">★ </span>' if ctx.creator_state(mod) == "fav" else ""
+        author = label(f'{star}{who} <span style="color:{T.DIM}">{where}</span>', "link")
         author.setOpenExternalLinks(True)
+        author_row = hbox(author, spacing=8)
+        if creator_key(mod):
+            state = ctx.creator_state(mod)
+            fc = button("★  FAVORITE CREATOR" if state == "fav" else "☆  FAVORITE CREATOR", "chip",
+                        f"Mark every mod by {mod.owner} and filter for them with FAVORITE CREATORS")
+            fc.setCheckable(True)
+            fc.setChecked(state == "fav")
+            fc.clicked.connect(lambda: ctx.toggle_fav_creator(mod))
+            bc = button("⊘  UNBLOCK CREATOR" if state == "blocked" else "⊘  BLOCK CREATOR", "chip",
+                        f"Hide every mod by {mod.owner}")
+            bc.clicked.connect(lambda: ctx.toggle_block_creator(mod))
+            author_row.addWidget(fc)
+            author_row.addWidget(bc)
+        author_row.addStretch(1)
         desc = label(mod.description or "No description provided by the author.", "", wrap=True)
         desc.setStyleSheet(f"font-size:15px; color:{T.TEXT};")
         if src == "nexus":
@@ -632,6 +696,7 @@ class DetailPage(QWidget):
                            }.get(src, "Installed manually."), "sub", wrap=True))
         credit_panel = QFrame(objectName="panel")
         credit_panel.setLayout(vbox(*rows, margins=(18, 16, 18, 16), spacing=8))
+        report_panel = self._report_panel(mod, report) if src != "local" else None
 
         self.specs_panel = QFrame(objectName="panel")
         self.specs_grid = QGridLayout()
@@ -651,9 +716,9 @@ class DetailPage(QWidget):
         readme_panel.setLayout(vbox(label("README" if src == "github" else "DESCRIPTION", "h2"), self.readme,
                                     margins=(18, 16, 18, 16)))
 
-        head = vbox(hbox(*badges, None, spacing=6), title, author, desc, stats, self.compat_warn, 6,
+        head = vbox(hbox(*badges, None, spacing=6), title, author_row, desc, stats, self.compat_warn, 6,
                     hbox(*acts, spacing=8), self.version_row, self.pkg_info, spacing=8)
-        right = vbox(credit_panel, self.specs_panel, None, spacing=14)
+        right = vbox(*([report_panel] if report_panel else []), credit_panel, self.specs_panel, None, spacing=14)
         body = hbox(vbox(readme_panel, None), right, spacing=14)
         body.setStretch(0, 3)
         body.setStretch(1, 2)
@@ -661,6 +726,49 @@ class DetailPage(QWidget):
                             margins=(28, 20, 28, 28), spacing=16))
         self.scroll.setWidget(page)
         self.scroll.verticalScrollBar().setValue(0)
+
+    def _report_panel(self, mod: Mod, report: dict | None) -> QFrame:
+        ctx = self.ctx
+        rows = [label("PLAYER REPORTS", "h2")]
+        if report:
+            lvl = R.level(report)
+            col = T.RED if lvl in ("confirmed", "malicious") else T.YELLOW
+            head = label(R.summary(report).upper(), "mono", wrap=True)
+            head.setStyleSheet(f"color:{col};")
+            rows.append(head)
+            items = []
+            for it in report.get("items", [])[:8]:
+                kind = "☣" if it.get("kind") == "malicious" else "🐞"
+                tag = " · CONFIRMED" if it.get("confirmed") else ""
+                ver = f" · v{html.escape(it['version'].lstrip('vV'))}" if it.get("version") else ""
+                url = html.escape(it.get("url", ""), quote=True)
+                items.append(f'{kind} <a style="color:{T.CYAN}; text-decoration:none" href="{url}">'
+                             f'{html.escape(it.get("title", ""))}</a>'
+                             f'<span style="color:{T.DIM}"> — {html.escape(it.get("at", "")[:10])}{ver}{tag}</span>')
+            if items:
+                lst = label("<br>".join(items), "", wrap=True)
+                lst.setOpenExternalLinks(True)
+                lst.setTextFormat(Qt.RichText)
+                rows.append(lst)
+            rows.append(label("Reports come from players and are public on GitHub. Unconfirmed ones may be wrong — "
+                              "read them before you decide.", "sub", wrap=True))
+        else:
+            rows.append(label("No player has reported a problem with this mod.", "sub", wrap=True))
+        rep = button("⚑  REPORT A PROBLEM", "danger", "Report malicious code or a known bug to every NOVA user")
+        rep.clicked.connect(lambda: ctx.report_mod(mod, self._picked_version()))
+        all_ = button("ALL REPORTS  ↗")
+        all_.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl(f"{R.ISSUES_URL}?q=" + QUrl.toPercentEncoding(f'is:issue "{mod.id}"').data().decode())))
+        rows.append(hbox(rep, all_, None))
+        panel = QFrame(objectName="panel")
+        if report and R.level(report) in ("confirmed", "malicious"):
+            panel.setStyleSheet(f"QFrame#panel {{ border-color: {T.RED}; }}")
+        panel.setLayout(vbox(*rows, margins=(18, 16, 18, 16), spacing=8))
+        return panel
+
+    def _picked_version(self) -> str:
+        pkg = self.selected_package() if self.packages else None
+        return (pkg.version if pkg and not pkg.from_source else "") or ""
 
     def _badge(self, text, color, tip=""):
         b = label(text, "badge")
@@ -841,6 +949,9 @@ class SettingsPage(QWidget):
         self.bep_btn.clicked.connect(lambda: ctx.setup_loader())
         self.outdated_warn = QCheckBox("Warn me before installing mods made for an older game version")
         self.outdated_warn.setChecked(s.data.get("warn_outdated", True))
+        self.creators = QWidget()
+        self.creators_lay = vbox(spacing=6)
+        self.creators.setLayout(self.creators_lay)
         save = button("SAVE SETTINGS", "primary")
         save.clicked.connect(self._save)
         clear = button("CLEAR CACHE", "danger")
@@ -871,6 +982,10 @@ class SettingsPage(QWidget):
             section("GAME INSTALL", hbox(self.game, browse, detect),
                     label("Missions folder (leave blank to auto-detect)", "sub"), self.missions),
             section("MOD LOADER", self.bep, hbox(self.bep_btn, None), proton_lbl, self.launch_lbl),
+            section("CREATORS", label("Favorite creators get a ★ on their mods and a FAVORITE CREATORS filter. "
+                                      "Blocked creators' mods are hidden from the archive and liveries (mods of "
+                                      "theirs you installed stay in MY HANGAR). Use the buttons on any mod page "
+                                      "or right-click a mod card.", "sub", wrap=True), self.creators),
             section("APPEARANCE", label("The two main theme colors. Changes apply instantly and are saved.", "sub"),
                     hbox(self.primary, self.accent, spacing=14), hbox(*preset_btns, None, reset, spacing=6)),
             section("GITHUB", label("Personal access token (no scopes needed)", "sub"), self.token,
@@ -893,6 +1008,35 @@ class SettingsPage(QWidget):
         scroll.setWidget(inner)
         self.setLayout(vbox(scroll))
         self.refresh()
+
+    def refresh_creators(self):
+        lay = self.creators_lay
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+            elif item.layout():
+                sub = item.layout()
+                while sub.count():
+                    sw = sub.takeAt(0).widget()
+                    if sw:
+                        sw.deleteLater()
+        s = self.ctx.settings
+        site = {"github": "GitHub", "nexus": "Nexus Mods", "workshop": "Steam Workshop"}
+        for title, entries, fav in (("FAVORITES", s.fav_creators, True), ("BLOCKED", s.blocked_creators, False)):
+            head = label(f"{title}  ·  {len(entries)}", "specKey")
+            lay.addWidget(head)
+            if not entries:
+                lay.addWidget(label("none yet", "sub"))
+            for key, name in sorted(entries.items(), key=lambda kv: kv[1].lower()):
+                where = site.get(key.split(":", 1)[0], "")
+                row = QWidget()
+                rm = button("REMOVE" if fav else "UNBLOCK", "chip")
+                rm.clicked.connect(lambda _=False, k=key, f=fav: self.ctx.unblock_key(k, f))
+                row.setLayout(hbox(label(f"{'★' if fav else '⊘'}  {name}", "mono"),
+                                   label(where, "sub"), None, rm, spacing=10))
+                lay.addWidget(row)
 
     def show_update(self, text: str, available: bool, error: bool = False):
         self.nova_status.setText(text)
@@ -931,6 +1075,7 @@ class SettingsPage(QWidget):
         else:
             self.bep.setText("✖ BepInEx is not installed. Code mods (DLLs) and Blueprinter aircraft need it.")
             self.bep_btn.setText("SET UP MOD LOADER")
+        self.refresh_creators()
 
     def _browse_game(self):
         d = QFileDialog.getExistingDirectory(self, "Select the Nuclear Option folder", self.game.text())

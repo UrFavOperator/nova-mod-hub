@@ -10,17 +10,19 @@ from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QProcess, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QLabel,
+                               QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QPushButton, QRadioButton, QWidget)
 
 from .. import catalog
 from .. import sources as S
-from ..catalog import Mod
+from ..catalog import Mod, creator_key
 from ..config import (APP_TITLE, APP_VERSION, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
                       data_dir, steam_launch_options)
 from ..github import GitHub
 from .. import pack as P
 from .. import game as G
+from .. import reports as R
 from .. import shared, updater
 from ..installer import (BEPINEX_ID, CONFIGMANAGER_ID, InstallError, Library, Package, pick_package, release_packages,
                          source_package)
@@ -55,6 +57,8 @@ class MainWindow(QMainWindow):
         self.shared: dict | None = None  # the shared mod list: permanent mod numbers for pack codes
         self.game_info: G.GameInfo | None = None  # installed game version + Steam's builds
         self._compat: dict[tuple, tuple[str, str]] = {}
+        self.reports: dict[str, dict] = {}      # mod id -> community report tally (reports.json)
+        self._report_ok: set[str] = set()       # reported mods the user chose to install anyway this session
         self._watching_download = None
 
         self.setWindowTitle(APP_TITLE)
@@ -151,6 +155,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(200, self.rescan)
         QTimer.singleShot(2500, self.load_shared)
         QTimer.singleShot(600, self.refresh_game_info)
+        QTimer.singleShot(1500, self.load_reports)
         if self.settings.data.get("check_nova_updates", True):
             QTimer.singleShot(4000, lambda: self.check_nova_update(quiet=True))
 
@@ -292,6 +297,7 @@ class MainWindow(QMainWindow):
         if self.settings.plugins_dir and self.settings.plugins_dir.is_dir():
             self.library.scan_plugins(self.mods)
         self.refresh_all()
+        self.load_reports(fresh=True)
         n = {k: sum(m.source == k for m in mods) for k in ("github", "nexus", "workshop")}
         if data:
             age = max(0, int((now - data.get("generated_at", now)) / 60))
@@ -343,7 +349,198 @@ class MainWindow(QMainWindow):
         if mod.source != "local":
             menu.addAction("Remove from favorites" if self.library.is_favorite(mod.id) else "Add to favorites",
                            lambda: self.toggle_favorite(mod))
+        if creator_key(mod):
+            menu.addSeparator()
+            st = self.creator_state(mod)
+            menu.addAction(f"Unfavorite creator {mod.owner}" if st == "fav" else f"Favorite creator {mod.owner}",
+                           lambda: self.toggle_fav_creator(mod))
+            menu.addAction(f"Unblock creator {mod.owner}" if st == "blocked" else f"Block creator {mod.owner}",
+                           lambda: self.toggle_block_creator(mod))
+        if mod.source != "local":
+            menu.addSeparator()
+            menu.addAction("Report malicious code or a bug…", lambda: self.report_mod(mod))
         menu.exec(pos)
+
+    # ---------------------------------------------------------------- creators
+    def creator_state(self, mod: Mod) -> str:
+        """"fav" | "blocked" | "" for the mod's creator."""
+        key = creator_key(mod)
+        if not key:
+            return ""
+        if key in self.settings.blocked_creators:
+            return "blocked"
+        return "fav" if key in self.settings.fav_creators else ""
+
+    def is_blocked(self, mod: Mod) -> bool:
+        key = creator_key(mod)
+        return bool(key) and key in self.settings.blocked_creators
+
+    def toggle_fav_creator(self, mod: Mod):
+        key = creator_key(mod)
+        if not key:
+            return
+        favs = self.settings.fav_creators
+        if key in favs:
+            del favs[key]
+            self.notify(f"{mod.owner} removed from favorite creators.")
+        else:
+            favs[key] = mod.owner
+            self.settings.blocked_creators.pop(key, None)
+            self.notify(f"★ {mod.owner} is a favorite creator — their mods are marked and can be filtered.")
+        self.settings.save()
+        self.refresh_all()
+        self.settings_page.refresh_creators()
+
+    def toggle_block_creator(self, mod: Mod, ask: bool = True):
+        key = creator_key(mod)
+        if not key:
+            return
+        blocked = self.settings.blocked_creators
+        if key in blocked:
+            del blocked[key]
+            self.notify(f"Unblocked {mod.owner}.")
+        else:
+            if ask and not self._confirm(
+                    "BLOCK CREATOR", f"Hide every mod by {mod.owner} from the archive, liveries and search?\n\n"
+                    "Mods of theirs you already installed stay in MY HANGAR. You can unblock them any time in "
+                    "SETTINGS → CREATORS.", "BLOCK"):
+                return
+            blocked[key] = mod.owner
+            self.settings.fav_creators.pop(key, None)
+            self.notify(f"⊘ Blocked {mod.owner}. Their mods are hidden.")
+        self.settings.save()
+        self.refresh_all()
+        if self.stack.currentWidget() is self.detail and key in blocked:
+            self.go_back()
+        self.settings_page.refresh_creators()
+
+    def unblock_key(self, key: str, fav: bool = False):
+        (self.settings.fav_creators if fav else self.settings.blocked_creators).pop(key, None)
+        self.settings.save()
+        self.refresh_all()
+        self.settings_page.refresh_creators()
+
+    # ---------------------------------------------------------------- community reports
+    def load_reports(self, fresh: bool = False):
+        def ok(found):
+            self.reports = found
+            self.refresh_all()
+            self._notice_reported()
+
+        self.run(R.fetch, self.gh, 0 if fresh else 900, on_done=ok, on_fail=lambda _e: None)
+
+    def report_of(self, mod: Mod) -> dict | None:
+        return self.reports.get(mod.id)
+
+    def report_level(self, mod: Mod) -> str:
+        return R.level(self.reports.get(mod.id))
+
+    def _notice_reported(self):
+        """Tell the user once when a mod they have installed gets reported as malicious."""
+        seen = self.settings.data.setdefault("seen_reports", {})
+        hits = []
+        for mid, rec in self.library.installed.items():
+            entry = self.reports.get(mid)
+            lvl = R.level(entry)
+            if lvl not in ("confirmed", "malicious", "suspect"):
+                continue
+            stamp = f"{lvl}:{entry.get('malicious', 0)}"
+            if seen.get(mid) != stamp:
+                seen[mid] = stamp
+                hits.append(f"  • {rec['mod'].get('name', mid)} — {R.summary(entry)}")
+        if not hits:
+            return
+        self.settings.save()
+        box = QMessageBox(self)
+        box.setWindowTitle("REPORTED MODS INSTALLED")
+        box.setText("☣ Players have reported mods you have installed as malicious:\n\n" + "\n".join(hits) +
+                    "\n\nRead the reports on each mod's page and uninstall anything you don't trust.")
+        look = box.addButton("OPEN MY HANGAR", QMessageBox.AcceptRole)
+        look.setObjectName("primary")
+        box.addButton("LATER", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is look:
+            self.go("library")
+
+    def _warn_reported(self, mod: Mod) -> bool:
+        """Before installing: make the user look at malicious reports. True = go ahead."""
+        entry = self.reports.get(mod.id)
+        lvl = R.level(entry)
+        if lvl not in ("confirmed", "malicious", "suspect") or mod.id in self._report_ok:
+            return True
+        box = QMessageBox(self)
+        if lvl == "confirmed":
+            box.setWindowTitle("CONFIRMED MALICIOUS")
+            head = (f"☣ {mod.name} has been CONFIRMED MALICIOUS by the NOVA maintainers.\n\n"
+                    "Installing it can harm your PC or your account. NOVA strongly recommends you don't.")
+        elif lvl == "malicious":
+            box.setWindowTitle("REPORTED MALICIOUS")
+            head = (f"☣ {entry['malicious']} players have reported {mod.name} as malicious.\n\n"
+                    "These reports aren't verified yet, but several separate accounts agree.")
+        else:
+            box.setWindowTitle("REPORTED")
+            head = (f"⚠ {mod.name} was reported as malicious by {entry['malicious']} player"
+                    f"{'s' if entry['malicious'] != 1 else ''}. The report hasn't been verified.")
+        box.setText(head + "\n\nRead the reports before deciding.")
+        read = box.addButton("READ REPORTS", QMessageBox.HelpRole)
+        read.setObjectName("primary")
+        go = box.addButton("INSTALL ANYWAY", QMessageBox.DestructiveRole)
+        go.setObjectName("danger")
+        box.addButton("CANCEL", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is read:
+            self.open_mod(mod)
+            return False
+        if box.clickedButton() is go:
+            self._report_ok.add(mod.id)
+            return True
+        return False
+
+    def report_mod(self, mod: Mod, version: str = ""):
+        """Ask what's wrong, then file a public report on nova-catalog."""
+        rec = self.library.installed.get(mod.id) or {}
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"REPORT {mod.name}")
+        dlg.setMinimumWidth(560)
+        bad = QRadioButton("MALICIOUS — steals data, runs or downloads something harmful, damages files")
+        bug = QRadioButton("KNOWN BUG — crashes, breaks the game or other mods, doesn't work")
+        bad.setChecked(True)
+        ver = QLineEdit(version or rec.get("version", "") or mod.version)
+        ver.setPlaceholderText("which version (leave blank if unsure)")
+        text = QPlainTextEdit()
+        text.setPlaceholderText("What did you see? For malicious code: which file, what it does, links to proof. "
+                                "For bugs: what you did, what happened, BepInEx log lines.")
+        text.setMinimumHeight(140)
+        note = label("Reports are public: they become an issue on github.com/UrFavOperator/nova-catalog under your "
+                     "GitHub account, and each account counts once per mod. False reports are closed by the "
+                     "maintainers. To take yours back, close the issue.", "sub", wrap=True)
+        send = QPushButton("SEND REPORT", objectName="primary", cursor=Qt.PointingHandCursor)
+        cancel = QPushButton("CANCEL", cursor=Qt.PointingHandCursor)
+        send.clicked.connect(dlg.accept)
+        cancel.clicked.connect(dlg.reject)
+        dlg.setLayout(vbox(label(f"WHAT'S WRONG WITH {mod.name.upper()}?", "h2"), bad, bug,
+                           label("VERSION", "specKey"), ver, label("DETAILS", "specKey"), text, note,
+                           hbox(None, cancel, send), margins=(22, 20, 22, 20), spacing=10))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        kind = "malicious" if bad.isChecked() else "bug"
+        args = (mod.id, mod.name, kind, ver.text().strip(), text.toPlainText(), mod.html_url)
+        token = self.settings.token
+
+        def browser():
+            QDesktopServices.openUrl(QUrl(R.issue_url(*args)))
+            self.notify("Opened your report on GitHub — press Create (or Submit new issue) there to send it. "
+                        "It shows up in NOVA within a few minutes.")
+
+        if not token:
+            browser()
+            return
+
+        def ok(url):
+            self.notify(f"✔ Report sent: {url}  — it shows up in NOVA within a few minutes.")
+            QTimer.singleShot(90_000, lambda: self.load_reports(fresh=True))
+
+        self.run(R.submit, token, *args, on_done=ok, on_fail=lambda _e: browser())
 
     # ---------------------------------------------------------------- NOVA self-update
     def check_nova_update(self, quiet: bool = False):
@@ -549,6 +746,7 @@ class MainWindow(QMainWindow):
             if failed:
                 self.notify(f"Couldn't reach: {', '.join(failed)}", error=True)
             extra = f"  {nexus} Nexus mods were added to Favorites." if nexus else ""
+            items = [(m, p) for m, p in items if self._warn_reported(m)]
             if not items:
                 return
             self.notify(f"Installing {len(items)} mods from {pack.get('title') or 'the pack'} ...{extra}")
@@ -613,6 +811,8 @@ class MainWindow(QMainWindow):
         if not s.game_dir or not s.game_dir.exists():
             self.notify("Set your Nuclear Option folder first.", error=True)
             self.go("settings")
+            return
+        if not self._warn_reported(mod):
             return
         if mod.source == "workshop":
             self.open_in_steam(mod)
