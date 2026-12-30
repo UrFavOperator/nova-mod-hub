@@ -20,6 +20,7 @@ CATEGORY_COLORS = {
     "missions": "#f5ff3b",
     "weapons": "#ff3860",
     "gameplay": "#a879ff",
+    "singleplayer": "#ff6b35",
     "sandbox": "#ff9f1c",
     "toys": "#ff2bd6",
     "tools": "#7d8bff",

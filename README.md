@@ -2,8 +2,17 @@
 
 An open mod browser and installer for **Nuclear Option**, on Windows and Linux.
 
-NOVA searches GitHub, Nexus Mods and the Steam Workshop for anything related to Nuclear Option and shows it all. It doesn't hide mods
-because of compatibility or gameplay policies. Each mod links to its original repository and credits its authors.
+NOVA searches GitHub, Nexus Mods and the Steam Workshop for Nuclear Option mods, including mods made for older game
+versions, and links each one to its original page and authors. Safe browsing (on by default) hides mods confirmed
+as malicious, stolen or EULA-breaking, and tags everything else so you can filter it.
+
+> This project is an unofficial community modification and is not affiliated with, sponsored by, or endorsed by
+> Shockfront Studios Pty Ltd. Original Nuclear Option assets, vehicle designs, audio, and code are Copyright
+> Shockfront Studios Pty Ltd 2026. All rights reserved. Nuclear Option, the Nuclear Option logo, Shockfront Studios,
+> the Shockfront Studios logo, and all associated logos, illustrations, images, names, vehicles, aircraft, locations,
+> weapons, characters, and the distinctive likeness thereof, are either ® or ™, and/or © Shockfront Studios Pty Ltd,
+> variably registered around the world. Developed and published by Shockfront Studios Pty Ltd. All other trademarks,
+> logos, and copyrights are property of their respective owners.
 
 ## Features
 
@@ -22,13 +31,26 @@ because of compatibility or gameplay policies. Each mod links to its original re
   released after that version came out; otherwise NOVA falls back to the registry's "built for" version and the
   mod's last change. Liveries, missions and Workshop items aren't flagged. When the game updates to a new
   version, NOVA tells you how many installed mods may be affected.
-- **Player reports.** **⚑ REPORT A PROBLEM** on a mod page (or right-click a card) reports a mod as malicious
-  or as having a known bug. Each report is a public issue on
+- **Safe browsing.** On by default. It hides (and won't install) mods the maintainers confirmed as malicious,
+  using stolen assets or breaking the Nuclear Option EULA, and mods held for review after 3 or more players
+  reported them as malicious. **Settings → Safety → Unsafe browsing** (off by default) shows and allows everything,
+  the way NOVA worked before 1.8, still with warnings before you install a reported mod.
+- **Tags and FILTERS.** Mods are tagged UNREVIEWED (not in a registry), NO SOURCE LINK (Nexus mods without a link
+  to their code), SINGLE PLAYER ONLY, AI-ASSISTED, REPORTED, KNOWN BUGS and MAY BE OUTDATED. **⛉ FILTERS** above
+  any grid hides mods with the tags you pick.
+- **Single player only.** Mods that give an advantage over other players (cheats, god mode, trainers, unlimited
+  ammo, fuel or funds, aimbots, auto-lock...) are filed under **SINGLE PLAYER ONLY**, and the card and mod page say
+  exactly what the mod does. Use them in single player, or on a server whose host runs and enables them.
+- **Player reports.** **⚑ REPORT A PROBLEM** on a mod page (or right-click a card) reports a mod as malicious,
+  as having a known bug, as an unfair advantage, as using stolen assets, as breaking the EULA, or as undeclared AI
+  use. Each report is a public issue on
   [nova-catalog](https://github.com/UrFavOperator/nova-catalog/issues), so it needs a GitHub account and each
   account counts once per mod. A workflow tallies them into `reports.json`; every NOVA shows the counts on cards
   and mod pages, lists the reports, warns before installing a reported mod and tells you if one you installed gets
-  reported. One or two reports show as unverified; three or more, or a maintainer's `confirmed` label, show as
-  malicious. Close your issue to take a report back. NOVA opens the pre-filled issue in your browser; with a
+  reported. One or two malicious reports show as unverified; three or more hold the mod for review. A
+  maintainer's `confirmed` label makes a report stick: confirmed malicious, stolen assets or EULA breaches hide the
+  mod, confirmed unfair advantage moves it to SINGLE PLAYER ONLY, and confirmed undeclared AI marks it AI-ASSISTED.
+  Close your issue to take a report back. NOVA opens the pre-filled issue in your browser; with a
   GitHub token in Settings that has the `public_repo` scope, it files the report directly.
 - **Favorite and block creators.** ☆ FAVORITE CREATOR / ⊘ BLOCK CREATOR on a mod page (or right-click a card).
   Favorite creators get a ★ on their mods and a **★ FAVORITE CREATORS** filter in the archive and liveries.
@@ -162,7 +184,11 @@ nova/
 packaging/       PyInstaller build, Inno Setup script, Linux installer
 ```
 
-## Credits
+## Credits and license
 
-Mods belong to their authors, and NOVA links back to each original repository. NOVA isn't affiliated with
-Shockfront Studios or the NOMNOM / NOMM projects.
+NOVA is released under the [MIT License](LICENSE).
+
+Mods belong to their authors, and NOVA links back to each original page. NOVA downloads, but doesn't include,
+[BepInEx](https://github.com/BepInEx/BepInEx) (LGPL-2.1) and
+[BepInEx.ConfigurationManager](https://github.com/BepInEx/BepInEx.ConfigurationManager) (LGPL-3.0). NOVA isn't
+affiliated with Shockfront Studios or the NOMNOM / NOMM projects; see the notice at the top of this page.

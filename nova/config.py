@@ -9,6 +9,16 @@ from pathlib import Path
 
 APP_NAME = "NOVA"
 APP_VERSION = "1.7.0"  # bump with every release tag; the in-app updater compares against it
+
+# Required by section 5.2 of the Nuclear Option EULA for anything using the game's name or trademarks.
+DISCLAIMER = ("This project is an unofficial community modification and is not affiliated with, sponsored by, or "
+              "endorsed by Shockfront Studios Pty Ltd. Original Nuclear Option assets, vehicle designs, audio, and code "
+              "are Copyright Shockfront Studios Pty Ltd 2026. All rights reserved. Nuclear Option, the Nuclear Option "
+              "logo, Shockfront Studios, the Shockfront Studios logo, and all associated logos, illustrations, images, "
+              "names, vehicles, aircraft, locations, weapons, characters, and the distinctive likeness thereof, are "
+              "either \u00ae or \u2122, and/or \u00a9 Shockfront Studios Pty Ltd, variably registered around the "
+              "world. Developed and published by Shockfront Studios Pty Ltd. All other trademarks, logos, and "
+              "copyrights are property of their respective owners.")
 APP_TITLE = "NOVA // Nuclear Option Volunteer Archive"
 STEAM_APP_ID = "2168680"
 GAME_FOLDER = "Nuclear Option"

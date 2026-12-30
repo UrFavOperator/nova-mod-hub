@@ -18,6 +18,7 @@ CATEGORIES = [
     ("missions", "MISSIONS"),
     ("weapons", "WEAPONS"),
     ("gameplay", "GAMEPLAY"),
+    ("singleplayer", "SINGLE PLAYER ONLY"),
     ("sandbox", "SANDBOX"),
     ("toys", "TOYS"),
     ("tools", "TOOLS"),
@@ -60,8 +61,7 @@ _CATEGORY_KEYWORDS: dict[str, dict[str, int]] = {
                 "cannon": 2, "rocket": 2, "ordnance": 3, "warhead": 3, "nuke": 2, "payload": 1,
                 "pod": 1, "armament": 3, "loadout": 2, "torpedo": 3, "laser": 1},
     "sandbox": {"sandbox": 4, "editor": 2, "spawn": 3, "spawner": 3, "creative": 2, "freeflight": 3,
-                "free flight": 3, "unlimited": 2, "infinite": 2, "cheat": 3, "god mode": 3,
-                "trainer": 2, "debug": 1, "unlock": 2},
+                "free flight": 3, "debug": 1},
     "toys": {"toy": 4, "toys": 4, "fun": 2, "meme": 3, "silly": 3, "joke": 3, "funny": 3,
              "easter egg": 3, "music": 2, "radio": 2, "cosmetic": 2, "mirror": 2, "mirrors": 2,
              "voice pack": 2, "voicepack": 2, "sound": 1, "paint": 1, "skin": 1},
@@ -80,12 +80,34 @@ _REGISTRY_TAG_CATEGORY = {"aircraft": "planes", "vehicle": "planes", "ship": "sh
                           "map": "maps", "maps": "maps", "terrain": "maps",
                           "mission": "missions", "missions": "missions", "campaign": "missions",
                           "weapon": "weapons", "weapons": "weapons", "missile": "weapons",
-                          "sandbox": "sandbox", "cheat": "sandbox",
+                          "sandbox": "sandbox", "cheat": "singleplayer",
                           "voicepack": "toys", "cosmetic": "toys", "flavor": "toys", "flavour": "toys",
                           "fun": "toys", "toy": "toys",
                           "library": "tools", "framework": "tools", "tool": "tools", "utility": "tools",
                           "gameplay": "gameplay", "qol": "gameplay", "hud": "gameplay"}
-_TAG_PRIORITY = ["ships", "planes", "maps", "missions", "weapons", "sandbox", "toys", "tools", "gameplay"]
+_TAG_PRIORITY = ["singleplayer", "ships", "planes", "maps", "missions", "weapons", "sandbox", "toys", "tools",
+                 "gameplay"]
+
+# Mods that give an advantage over other players. They're filed under SINGLE PLAYER ONLY and every match is shown
+# on the mod, so players know what it does (cheat, god mode, trainer...) before installing it.
+_ADVANTAGE = [
+    (r"cheat(s|ing|er)?", "CHEAT"),
+    (r"god ?mode", "GOD MODE"),
+    (r"(?<!jet )(?<!advanced )(?<!basic )trainer(?! (jet|aircraft|plane)s?)", "TRAINER"),
+    (r"(infinite|unlimited) (ammo|ammunition|missiles|weapons|munitions)", "UNLIMITED AMMO"),
+    (r"(infinite|unlimited) fuel", "UNLIMITED FUEL"),
+    (r"(infinite|unlimited) (money|funds|cash|credits|points)", "UNLIMITED FUNDS"),
+    (r"(infinite|unlimited) (flares|chaff|countermeasures)", "UNLIMITED COUNTERMEASURES"),
+    (r"invincib\w*|invulnerab\w*|takes? no damage|(player|aircraft|plane) (is |becomes )?indestructible",
+     "INVINCIBLE"),
+    (r"aim ?bot|auto[- ]?aim", "AIMBOT"),
+    (r"auto[- ]?lock(ing)?", "AUTO LOCK"),
+    (r"wall ?hack|see enemies|reveal (all )?(enemies|targets|units)", "REVEALS ENEMIES"),
+    (r"speed ?hack", "SPEED HACK"),
+    (r"unlock (all|every)", "UNLOCK ALL"),
+    (r"spawn (any|anything|unlimited)", "SPAWN ANYTHING"),
+]
+_SOURCE_HOSTS = ("github.com/", "gitlab.com/", "codeberg.org/", "bitbucket.org/", "sourcehut.org/", "sr.ht/")
 
 
 @dataclass
@@ -149,7 +171,26 @@ def _haystack(*parts) -> str:
     return " ".join(p for p in parts if p).lower().replace("_", " ")
 
 
+def advantages(mod: Mod) -> list[str]:
+    """What a mod does that gives an edge over other players: ["CHEAT", "GOD MODE", ...] (empty if nothing)."""
+    if mod.kind in ("livery", "mission"):
+        return []
+    text = _haystack(mod.name, mod.repo, mod.description, " ".join(mod.topics), " ".join(mod.tags))
+    found = [lab for pat, lab in _ADVANTAGE if re.search(r"(?<![a-z])" + pat + r"(?![a-z])", text)]
+    return list(dict.fromkeys(found))
+
+
+def no_source(mod: Mod) -> bool:
+    """A Nexus mod with no link to its source code (GitHub mods are their source; Workshop items are assets)."""
+    if mod.source != "nexus":
+        return False
+    text = f"{mod.description} {mod.homepage} {mod.html_url if 'nexusmods' not in mod.html_url else ''}".lower()
+    return not any(h in text for h in _SOURCE_HOSTS)
+
+
 def categorize(mod: Mod) -> str:
+    if advantages(mod):
+        return "singleplayer"
     tagged = {_REGISTRY_TAG_CATEGORY.get(t.lower()) for t in mod.tags} - {None}
     for cat in _TAG_PRIORITY:
         if cat in tagged:

@@ -8,20 +8,24 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QTextBrowser, QWidget)
 
 from .. import game as G
 from .. import reports as R
 from .. import sources as S
-from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod, creator_key
-from ..config import APP_VERSION, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
+from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod, advantages, creator_key, no_source
+from ..config import APP_VERSION, DISCLAIMER, DEFAULT_ACCENT, DEFAULT_PRIMARY, IS_WINDOWS, steam_launch_options
 from ..installer import nexus_packages, pick_package, release_packages, source_package
 from . import theme as T
 from .widgets import CategoryBar, ColorEditor, FlowLayout, Gallery, ModGrid, glow, hbox, hline, label, vbox
 
 SORTS = [("stars", "MOST STARS"), ("newest", "NEWEST MODS"), ("updated", "RECENTLY UPDATED"), ("downloads", "MOST DOWNLOADS"),
          ("name", "NAME A-Z")]
+# tags the FILTERS menu can hide (key, menu text)
+TAG_FILTERS = [("unreviewed", "UNREVIEWED (not in a registry)"), ("nosource", "NO SOURCE LINK"),
+               ("singleplayer", "SINGLE PLAYER ONLY (cheats, trainers...)"), ("ai", "AI-ASSISTED"),
+               ("reported", "REPORTED BY PLAYERS"), ("bugs", "KNOWN BUGS"), ("outdated", "MAY BE OUTDATED")]
 SOURCES = [("all", "ALL SOURCES"), ("github", "GITHUB"), ("nexus", "NEXUS MODS"), ("workshop", "STEAM WORKSHOP")]
 
 
@@ -54,6 +58,7 @@ class GridPage(QWidget):
 
     show_cats = True
     hide_blocked = False  # pages that browse other people's mods hide blocked creators
+    safe_filter = False   # pages that apply safe browsing (everything but MY HANGAR)
 
     def __init__(self, ctx, title: str, empty_text: str):
         super().__init__()
@@ -96,7 +101,18 @@ class GridPage(QWidget):
         self._remote_loading = False
         self.grid.verticalScrollBar().valueChanged.connect(self._maybe_more)
         self.hidden = 0
+        self.held = 0
+        self._hide_tags: set[str] = set()
         self.fav_only = None
+        self.filters = button("⛉  FILTERS", "chip", "Hide mods with these tags")
+        self.filter_menu = QMenu(self.filters)
+        for key, text in TAG_FILTERS:
+            act = self.filter_menu.addAction(f"Hide {text}")
+            act.setCheckable(True)
+            act.setData(key)
+            act.toggled.connect(lambda on, k=key: self._toggle_tag(k, on))
+        self.filters.setMenu(self.filter_menu)
+        self.actions.addWidget(self.filters)
         if self.hide_blocked:
             self.fav_only = QPushButton("★  FAVORITE CREATORS", objectName="chip", checkable=True,
                                         cursor=Qt.PointingHandCursor)
@@ -104,8 +120,31 @@ class GridPage(QWidget):
             self.fav_only.toggled.connect(lambda _: self.refresh())
             self.actions.addWidget(self.fav_only)
 
+    def _toggle_tag(self, key: str, on: bool):
+        hide = set(self.ctx.settings.data.get("hide_tags", []))
+        hide = hide | {key} if on else hide - {key}
+        self.ctx.settings.data["hide_tags"] = sorted(hide)
+        self.ctx.settings.save()
+        self.refresh()
+
+    def _sync_filters(self) -> set[str]:
+        hide = set(self.ctx.settings.data.get("hide_tags", []))
+        for act in self.filter_menu.actions():
+            act.blockSignals(True)
+            act.setChecked(act.data() in hide)
+            act.blockSignals(False)
+        self.filters.setText(f"⛉  FILTERS ({len(hide)})" if hide else "⛉  FILTERS")
+        return hide
+
+    def safe_hidden(self, m: Mod) -> bool:
+        return self.safe_filter and bool(self.ctx.hidden_reason(m))
+
     def keep(self, m: Mod) -> bool:
-        """Blocked creators and the FAVORITE CREATORS filter."""
+        """Safe browsing, tag filters, blocked creators and the FAVORITE CREATORS filter."""
+        if self.safe_hidden(m):
+            return False
+        if self._hide_tags and self.ctx.mod_tags(m) & self._hide_tags:
+            return False
         if not self.hide_blocked:
             return True
         if self.ctx.is_blocked(m):
@@ -113,7 +152,12 @@ class GridPage(QWidget):
         return not (self.fav_only and self.fav_only.isChecked()) or self.ctx.creator_state(m) == "fav"
 
     def hidden_note(self) -> str:
-        return f"  ·  ⊘ {self.hidden} hidden from blocked creators" if self.hidden else ""
+        bits = []
+        if self.held:
+            bits.append(f"☣ {self.held} hidden by safe browsing")
+        if self.hidden:
+            bits.append(f"⊘ {self.hidden} hidden from blocked creators")
+        return "".join(f"  ·  {b}" for b in bits)
 
     def _typed(self, _):
         # live Workshop searches hit the network, so wait for a pause in typing
@@ -137,15 +181,18 @@ class GridPage(QWidget):
             self._remote_refresh(q)
             return
         self._remote_key = None
+        self._hide_tags = self._sync_filters()
         mods = self.source()
         self.hidden = sum(1 for m in mods if self.ctx.is_blocked(m)) if self.hide_blocked else 0
+        self.held = sum(1 for m in mods if self.safe_hidden(m))
         mods = [m for m in mods if self.keep(m)]
         q = self.search.text().strip().lower()
         if q:
             terms = q.split()
             mods = [m for m in mods if all(t in " ".join(
                 [m.name, m.owner, m.repo, m.description, " ".join(m.authors), " ".join(m.tags),
-                 " ".join(m.topics), m.category, m.aircraft, m.source]).lower() for t in terms)]
+                 " ".join(m.topics), m.category, m.aircraft, m.source, " ".join(advantages(m)),
+                 "single player only" if m.category == "singleplayer" else ""]).lower() for t in terms)]
         counts = {"all": len(mods)}
         for m in mods:
             counts[m.category] = counts.get(m.category, 0) + 1
@@ -171,14 +218,16 @@ class GridPage(QWidget):
 
     # ---------------------------------------------------------------- live Workshop paging
     def _remote_refresh(self, q: dict):
-        key = repr(sorted(q.items())) + repr(bool(self.fav_only and self.fav_only.isChecked()))
+        self._hide_tags = self._sync_filters()
+        key = (repr(sorted(q.items())) + repr(bool(self.fav_only and self.fav_only.isChecked()))
+               + repr(sorted(self._hide_tags)) + repr(self.ctx.unsafe))
         if key == self._remote_key:
             self.grid.viewport().update()
             return
         self._remote_key = key
         self._remote_page = self._remote_total = 0
         self._remote_ids = set()
-        self.hidden = 0
+        self.hidden = self.held = 0
         self.grid.set_mods([])
         self.empty.setText("// QUERYING THE STEAM WORKSHOP ...")
         self.empty.show()
@@ -202,6 +251,7 @@ class GridPage(QWidget):
             new = [self.ctx.apply_override(m) for m in mods if m.id not in self._remote_ids]
             self._remote_ids |= {m.id for m in new}
             self.hidden += sum(1 for m in new if self.ctx.is_blocked(m))
+            self.held += sum(1 for m in new if self.safe_hidden(m))
             new = [m for m in new if self.keep(m)]
             self.grid.append_mods(new)
             self.empty.setVisible(not self._remote_ids)
@@ -229,6 +279,7 @@ class GridPage(QWidget):
 
 class BrowsePage(GridPage):
     hide_blocked = True
+    safe_filter = True
 
     def __init__(self, ctx):
         super().__init__(ctx, "MOD ARCHIVE", "// SCANNING GITHUB, NEXUS MODS AND THE STEAM WORKSHOP ...")
@@ -266,7 +317,9 @@ class BrowsePage(GridPage):
             n[m.source] = n.get(m.source, 0) + 1
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.ctx.scanned_at)) if self.ctx.scanned_at else "never"
         self.subtitle.setText(f"{len(self.ctx.mods)} mods indexed  ·  {n['github']} GitHub · {n['nexus']} Nexus · "
-                              f"{n['workshop']} top Workshop  ·  nothing filtered by policy  ·  last scan {when}"
+                              f"{n['workshop']} top Workshop  ·  "
+                              f"{'⚠ UNSAFE BROWSING — nothing hidden' if self.ctx.unsafe else 'safe browsing'}"
+                              f"  ·  last scan {when}"
                               f"{self.hidden_note()}")
 
 
@@ -275,6 +328,7 @@ class LiveriesPage(GridPage):
 
     show_cats = False
     hide_blocked = True
+    safe_filter = True
     MODES = [("browse", "BROWSE WORKSHOP"), ("installed", "INSTALLED"), ("favorites", "FAVORITES")]
 
     def __init__(self, ctx):
@@ -390,6 +444,8 @@ class LiveriesPage(GridPage):
 
 
 class FavoritesPage(GridPage):
+    safe_filter = True
+
     def __init__(self, ctx):
         super().__init__(ctx, "FAVORITES", "// NO FAVORITES YET — HIT ♡ ON ANY MOD CARD")
 
@@ -539,6 +595,27 @@ class DetailPage(QWidget):
             badges.append(self._badge(mod.license, T.DIM))
         report = ctx.report_of(mod)
         lvl = R.level(report)
+        held = R.hidden_reason(report)
+        if held and lvl not in ("confirmed", "malicious"):
+            badges.insert(0, self._badge(f"☣ {held}", T.RED, R.summary(report)))
+        for kind, word in (("advantage", "UNFAIR ADVANTAGE"), ("assets", "STOLEN ASSETS"), ("eula", "BREAKS EULA"),
+                           ("ai", "UNDECLARED AI")):
+            n = (report or {}).get(kind, 0)
+            if n and not R.confirmed(report, kind):
+                badges.append(self._badge(f"⚑ {word} ×{n}", T.YELLOW, R.summary(report)))
+        edge = advantages(mod)
+        if mod.category == "singleplayer" or edge or R.confirmed(report, "advantage"):
+            what = " · ".join(edge) or "UNFAIR ADVANTAGE"
+            if mod.category == "singleplayer":
+                badges.remove(cat)  # this badge names the category and says why
+            badges.insert(0 if mod.category == "singleplayer" else 1,
+                          self._badge(f"SINGLE PLAYER ONLY: {what}", T.CATEGORY_COLORS["singleplayer"],
+                                      "Gives an advantage over other players. Use it only in single player, or "
+                                      "on a server whose host runs it and has enabled it."))
+        if no_source(mod):
+            badges.append(self._badge("NO SOURCE LINK", T.YELLOW,
+                                      "No link to source code. If this mod contains DLLs, the community mod rules "
+                                      "require them to be open-source or source-available."))
         if lvl == "confirmed":
             badges.insert(0, self._badge("☣ CONFIRMED MALICIOUS", T.RED, R.summary(report)))
         elif lvl == "malicious":
@@ -602,6 +679,10 @@ class DetailPage(QWidget):
             bits.append(f"updated {mod.updated_at[:10]}")
         stats = label("   ".join(bits), "mono")
         stats.setStyleSheet(f"color:{T.YELLOW};")
+        self.held_warn = label(f"☣ {held} — safe browsing hides this mod and won't install it. "
+                               "Unsafe browsing (Settings → Safety) overrides that." if held else "", "mono", wrap=True)
+        self.held_warn.setStyleSheet(f"color:{T.RED}; font-size:13px;")
+        self.held_warn.setVisible(bool(held))
         self.compat_warn = label(f"⚠ {why}" if status == "outdated" else "", "mono", wrap=True)
         self.compat_warn.setStyleSheet(f"color:{T.YELLOW}; font-size:13px;")
         self.compat_warn.setVisible(status == "outdated")
@@ -716,7 +797,11 @@ class DetailPage(QWidget):
         readme_panel.setLayout(vbox(label("README" if src == "github" else "DESCRIPTION", "h2"), self.readme,
                                     margins=(18, 16, 18, 16)))
 
-        head = vbox(hbox(*badges, None, spacing=6), title, author_row, desc, stats, self.compat_warn, 6,
+        badge_box = QWidget()
+        badge_flow = FlowLayout(badge_box, spacing=6)  # many badges wrap instead of widening the page
+        for b in badges:
+            badge_flow.addWidget(b)
+        head = vbox(badge_box, title, author_row, desc, stats, self.held_warn, self.compat_warn, 6,
                     hbox(*acts, spacing=8), self.version_row, self.pkg_info, spacing=8)
         right = vbox(*([report_panel] if report_panel else []), credit_panel, self.specs_panel, None, spacing=14)
         body = hbox(vbox(readme_panel, None), right, spacing=14)
@@ -738,7 +823,7 @@ class DetailPage(QWidget):
             rows.append(head)
             items = []
             for it in report.get("items", [])[:8]:
-                kind = "☣" if it.get("kind") == "malicious" else "🐞"
+                kind = {"malicious": "☣", "bug": "🐞"}.get(it.get("kind"), "⚑")
                 tag = " · CONFIRMED" if it.get("confirmed") else ""
                 ver = f" · v{html.escape(it['version'].lstrip('vV'))}" if it.get("version") else ""
                 url = html.escape(it.get("url", ""), quote=True)
@@ -754,7 +839,7 @@ class DetailPage(QWidget):
                               "read them before you decide.", "sub", wrap=True))
         else:
             rows.append(label("No player has reported a problem with this mod.", "sub", wrap=True))
-        rep = button("⚑  REPORT A PROBLEM", "danger", "Report malicious code or a known bug to every NOVA user")
+        rep = button("⚑  REPORT A PROBLEM", "danger", "Report a malicious, broken, cheating, stolen or EULA-breaking mod to every NOVA user")
         rep.clicked.connect(lambda: ctx.report_mod(mod, self._picked_version()))
         all_ = button("ALL REPORTS  ↗")
         all_.clicked.connect(lambda: QDesktopServices.openUrl(
@@ -949,6 +1034,24 @@ class SettingsPage(QWidget):
         self.bep_btn.clicked.connect(lambda: ctx.setup_loader())
         self.outdated_warn = QCheckBox("Warn me before installing mods made for an older game version")
         self.outdated_warn.setChecked(s.data.get("warn_outdated", True))
+        self.unsafe = QCheckBox("Unsafe browsing — show and allow installing every mod, including ones that are "
+                                "confirmed malicious, held for review, or confirmed to use stolen assets or break "
+                                "the EULA")
+        self.unsafe.setChecked(ctx.unsafe)
+        self.unsafe.toggled.connect(self._unsafe_toggled)
+        about = label(f"NOVA {APP_VERSION} is open-source under the MIT License: "
+                      f'<a style="color:{T.CYAN}" href="https://github.com/UrFavOperator/nova-mod-hub">'
+                      "github.com/UrFavOperator/nova-mod-hub</a>.<br><br>"
+                      "NOVA downloads and installs, but does not include: "
+                      f'<a style="color:{T.CYAN}" href="https://github.com/BepInEx/BepInEx">BepInEx</a> '
+                      "(LGPL-2.1, by the BepInEx team) and "
+                      f'<a style="color:{T.CYAN}" href="https://github.com/BepInEx/BepInEx.ConfigurationManager">'
+                      "BepInEx.ConfigurationManager</a> (LGPL-3.0, by ManlyMarco). Every mod belongs to its "
+                      "author(s) and comes straight from their GitHub, Nexus Mods or Steam Workshop page.<br><br>"
+                      + html.escape(DISCLAIMER), "sub", wrap=True)
+        about.setOpenExternalLinks(True)
+        about.setTextFormat(Qt.RichText)
+        self.about = about
         self.creators = QWidget()
         self.creators_lay = vbox(spacing=6)
         self.creators.setLayout(self.creators_lay)
@@ -982,6 +1085,11 @@ class SettingsPage(QWidget):
             section("GAME INSTALL", hbox(self.game, browse, detect),
                     label("Missions folder (leave blank to auto-detect)", "sub"), self.missions),
             section("MOD LOADER", self.bep, hbox(self.bep_btn, None), proton_lbl, self.launch_lbl),
+            section("SAFETY", label("Safe browsing is on by default: it hides mods the NOVA maintainers confirmed "
+                                    "as malicious, using stolen assets or breaking the Nuclear Option EULA, and mods "
+                                    "held for review after 3 or more players reported them as malicious. Everything "
+                                    "else is shown with tags you can hide from search with FILTERS.", "sub",
+                                    wrap=True), self.unsafe),
             section("CREATORS", label("Favorite creators get a ★ on their mods and a FAVORITE CREATORS filter. "
                                       "Blocked creators' mods are hidden from the archive and liveries (mods of "
                                       "theirs you installed stay in MY HANGAR). Use the buttons on any mod page "
@@ -1001,6 +1109,7 @@ class SettingsPage(QWidget):
                                           "show up in about 2 minutes instead of at the next 6-hourly update.",
                                           "sub", wrap=True),
                        self.dev_token, hbox(post_mods, publish_fixes, None))] if s.developer else []),
+            section("ABOUT", self.about),
             hbox(save, clear, data, None),
             None, margins=(28, 24, 28, 28), spacing=16))
         scroll = QScrollArea()
@@ -1008,6 +1117,12 @@ class SettingsPage(QWidget):
         scroll.setWidget(inner)
         self.setLayout(vbox(scroll))
         self.refresh()
+
+    def _unsafe_toggled(self, on: bool):
+        if not self.ctx.set_unsafe(on):
+            self.unsafe.blockSignals(True)
+            self.unsafe.setChecked(False)
+            self.unsafe.blockSignals(False)
 
     def refresh_creators(self):
         lay = self.creators_lay
@@ -1076,6 +1191,9 @@ class SettingsPage(QWidget):
             self.bep.setText("✖ BepInEx is not installed. Code mods (DLLs) and Blueprinter aircraft need it.")
             self.bep_btn.setText("SET UP MOD LOADER")
         self.refresh_creators()
+        self.unsafe.blockSignals(True)
+        self.unsafe.setChecked(self.ctx.unsafe)
+        self.unsafe.blockSignals(False)
 
     def _browse_game(self):
         d = QFileDialog.getExistingDirectory(self, "Select the Nuclear Option folder", self.game.text())

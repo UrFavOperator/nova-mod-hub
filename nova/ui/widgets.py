@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGraphic
                                QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod
+from ..catalog import CATEGORIES, CATEGORY_LABEL, SOURCE_LABEL, Mod, advantages
 from . import theme as T
 
 
@@ -313,12 +313,18 @@ class CardDelegate(QStyledItemDelegate):
         # status badges along the image's bottom edge
         badges = []
         lvl = self.ctx.report_level(mod)
+        tags = self.ctx.mod_tags(mod)
         if lvl == "confirmed":
             badges.append(("☣ MALICIOUS", T.RED))
         elif lvl == "malicious":
-            badges.append(("☣ REPORTED", T.RED))
+            badges.append(("☣ HELD", T.RED))
         elif lvl == "suspect":
             badges.append(("⚠ REPORTED", T.YELLOW))
+        elif "reported" in tags:
+            badges.append(("⚑ REPORTED", T.YELLOW))
+        if "singleplayer" in tags:
+            edge = advantages(mod)
+            badges.append((f"SP ONLY · {edge[0]}" if edge else "SP ONLY", T.CATEGORY_COLORS["singleplayer"]))
         if mod.source in T.SOURCE_COLORS:
             badges.append((SOURCE_LABEL[mod.source], T.SOURCE_COLORS[mod.source]))
         if self.ctx.library.is_installed(mod.id):
@@ -331,10 +337,14 @@ class CardDelegate(QStyledItemDelegate):
             badges.append(("⚠ OUTDATED", T.YELLOW))
         if lvl == "bugs":
             badges.append(("🐞 BUGS", T.YELLOW))
+        if "nosource" in tags:
+            badges.append(("NO SOURCE", T.DIM))
         bx = r.left() + 12
         p.setFont(mono)
         for text, col in badges:
             w = QFontMetrics(mono).horizontalAdvance(text) + 12
+            if bx + w > r.right() - 8:  # out of room: the mod page lists everything
+                break
             br = QRectF(bx, img_rect.bottom() - 24, w, 17)
             p.fillRect(br, T.qcolor(col, 40))
             p.setPen(QColor(col))

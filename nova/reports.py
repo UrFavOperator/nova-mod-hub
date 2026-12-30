@@ -5,7 +5,9 @@ per mod, per kind) and anyone can read what was said. A workflow in nova-catalog
 reports.json whenever one is opened, edited, closed or labelled, and every NOVA reads that file.
 
 Maintainers moderate with labels and by closing issues:
-  * `confirmed` on a malicious report marks the mod CONFIRMED MALICIOUS (it stays flagged even when closed).
+  * `confirmed` verifies a report, and it stays in effect after the issue is closed. Confirmed malicious, stolen
+    assets or EULA breaches hide the mod (with safe browsing on); confirmed unfair advantage files it under SINGLE
+    PLAYER ONLY; confirmed undeclared AI marks it AI-ASSISTED.
   * closing an issue without `confirmed` retracts it (false report, or the bug was fixed).
 """
 from __future__ import annotations
@@ -25,7 +27,19 @@ NEW_ISSUE_URL = f"https://github.com/{CATALOG_REPO}/issues/new"
 ISSUES_URL = f"https://github.com/{CATALOG_REPO}/issues"
 FORMAT = 1
 
-KINDS = {"malicious": "Malicious", "bug": "Known bug"}
+KINDS = {"malicious": "Malicious", "bug": "Known bug", "advantage": "Unfair advantage",
+         "assets": "Stolen assets", "eula": "Breaks EULA", "ai": "Undeclared AI"}
+# what each kind means, as the report form and mod pages explain it
+KIND_HELP = {
+    "malicious": "steals data, runs or downloads something harmful, damages files",
+    "bug": "crashes, breaks the game or other mods, doesn't work",
+    "advantage": "gives an edge over other players in multiplayer without the host enabling it",
+    "assets": "uses models, textures or audio ripped from the game or taken from someone else without credit",
+    "eula": "ships the game's own files or DLLs, is paywalled, or otherwise breaks the Nuclear Option EULA",
+    "ai": "made with substantial AI help (assets, code or build) but doesn't say so",
+}
+# confirmed reports of these hide the mod while safe browsing is on
+HIDING = {"malicious": "CONFIRMED MALICIOUS", "assets": "CONFIRMED STOLEN ASSETS", "eula": "CONFIRMED EULA BREACH"}
 CONFIRMED = "confirmed"
 # a single report could be a grudge; this many separate accounts makes the warning loud
 LOUD_AT = 3
@@ -37,8 +51,7 @@ _MAX_ITEMS = 25
 
 def _body(mod_id: str, name: str, kind: str, version: str, details: str, url: str) -> str:
     meta = json.dumps({"id": mod_id, "kind": kind, "version": version}, ensure_ascii=False)
-    what = ("This mod contains malicious code or does something harmful"
-            if kind == "malicious" else "This mod has a known bug")
+    what = f"{KINDS[kind]}: {KIND_HELP[kind]}"
     return (f"<!-- nova-report {meta} -->\n"
             f"**Mod:** {name} (`{mod_id}`)\n"
             f"**Version:** {version or 'not specified'}\n"
@@ -107,12 +120,16 @@ def tally(issues: list[dict]) -> dict:
     voters: dict[tuple[str, str], set[str]] = {}
     for issue in issues:
         r = parse(issue)
-        # closed = retracted, rejected or fixed; only a confirmed malicious report outlives its issue
-        if not r or not (r["open"] or (r["confirmed"] and r["kind"] == "malicious")):
+        # closed = retracted, rejected or fixed; a confirmed report (other than a bug) outlives its issue
+        if not r or not (r["open"] or (r["confirmed"] and r["kind"] != "bug")):
             continue
-        entry = mods.setdefault(r["id"], {"malicious": 0, "bug": 0, "confirmed": False, "items": []})
-        if r["kind"] == "malicious" and r["confirmed"]:
-            entry["confirmed"] = True
+        entry = mods.setdefault(r["id"], {**{k: 0 for k in KINDS}, "confirmed": False, "confirmed_kinds": [],
+                                          "items": []})
+        if r["confirmed"]:
+            if r["kind"] == "malicious":
+                entry["confirmed"] = True  # NOVA 1.7 reads only this
+            if r["kind"] not in entry["confirmed_kinds"]:
+                entry["confirmed_kinds"].append(r["kind"])
         who = voters.setdefault((r["id"], r["kind"]), set())
         if r["user"] not in who:
             who.add(r["user"])
@@ -164,15 +181,41 @@ def level(entry: dict | None) -> str:
     return "bugs" if entry.get("bug") else ""
 
 
+def confirmed(entry: dict | None, kind: str) -> bool:
+    if not entry:
+        return False
+    return kind in entry.get("confirmed_kinds", []) or (kind == "malicious" and bool(entry.get("confirmed")))
+
+
+def hidden_reason(entry: dict | None) -> str:
+    """Why safe browsing hides a mod ("" = it doesn't): confirmed reports, or 3+ malicious reports held for review."""
+    for kind, why in HIDING.items():
+        if confirmed(entry, kind):
+            return why
+    if entry and entry.get("malicious", 0) >= LOUD_AT:
+        return f"HELD FOR REVIEW — {entry['malicious']} MALICIOUS REPORTS"
+    return ""
+
+
+def reported(entry: dict | None) -> bool:
+    """Any open report other than a bug."""
+    return bool(entry) and any(entry.get(k, 0) for k in KINDS if k != "bug")
+
+
 def summary(entry: dict | None) -> str:
     if not entry:
         return ""
     bits = []
-    if entry.get("confirmed"):
-        bits.append("CONFIRMED MALICIOUS by the NOVA maintainers")
-    n = entry.get("malicious", 0)
-    if n:
-        bits.append(f"reported malicious by {n} player{'s' if n != 1 else ''}")
+    for kind, why in HIDING.items():
+        if confirmed(entry, kind):
+            bits.append(f"{why} by the NOVA maintainers")
+    words = {"malicious": "reported malicious", "advantage": "reported for unfair advantage",
+             "assets": "reported for stolen assets", "eula": "reported for breaking the EULA",
+             "ai": "reported for undeclared AI use"}
+    for kind, word in words.items():
+        n = entry.get(kind, 0)
+        if n:
+            bits.append(f"{word} by {n} player{'s' if n != 1 else ''}")
     b = entry.get("bug", 0)
     if b:
         bits.append(f"{b} open bug report{'s' if b != 1 else ''}")

@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 
 from .. import catalog
 from .. import sources as S
-from ..catalog import Mod, creator_key
-from ..config import (APP_TITLE, APP_VERSION, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
+from ..catalog import Mod, advantages, creator_key, no_source
+from ..config import (APP_TITLE, APP_VERSION, DISCLAIMER, GAME_EXE, IS_WINDOWS, NOVA_DOWNLOAD_URL, STEAM_APP_ID, Settings, cache_dir,
                       data_dir, steam_launch_options)
 from ..github import GitHub
 from .. import pack as P
@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2500, self.load_shared)
         QTimer.singleShot(600, self.refresh_game_info)
         QTimer.singleShot(1500, self.load_reports)
+        QTimer.singleShot(900, self._show_disclaimer)
         if self.settings.data.get("check_nova_updates", True):
             QTimer.singleShot(4000, lambda: self.check_nova_update(quiet=True))
 
@@ -245,6 +246,7 @@ class MainWindow(QMainWindow):
             if m.kind not in ("livery", "mission"):
                 m.category = catalog.categorize(m)
         self.mods = [self.apply_override(m) for m in mods]
+        self._apply_reports()
         self.mods_by_id = {m.id: m for m in self.mods}
         self.by_registry_id = {m.registry_id: m for m in self.mods if m.registry_id}
         self.scanned_at = scanned_at
@@ -358,7 +360,7 @@ class MainWindow(QMainWindow):
                            lambda: self.toggle_block_creator(mod))
         if mod.source != "local":
             menu.addSeparator()
-            menu.addAction("Report malicious code or a bug…", lambda: self.report_mod(mod))
+            menu.addAction("Report this mod…", lambda: self.report_mod(mod))
         menu.exec(pos)
 
     # ---------------------------------------------------------------- creators
@@ -424,6 +426,7 @@ class MainWindow(QMainWindow):
     def load_reports(self, fresh: bool = False):
         def ok(found):
             self.reports = found
+            self._apply_reports()
             self.refresh_all()
             self._notice_reported()
 
@@ -431,6 +434,87 @@ class MainWindow(QMainWindow):
 
     def report_of(self, mod: Mod) -> dict | None:
         return self.reports.get(mod.id)
+
+    def _apply_reports(self):
+        """Confirmed reports that change how a mod is listed rather than hiding it."""
+        for m in self.mods:
+            entry = self.reports.get(m.id)
+            if R.confirmed(entry, "advantage") and not self.library.overrides.get(m.id):
+                m.category = "singleplayer"
+            if R.confirmed(entry, "ai"):
+                m.ai_assisted = True
+
+    # ---------------------------------------------------------------- safe browsing
+    @property
+    def unsafe(self) -> bool:
+        return bool(self.settings.data.get("unsafe_browsing", False))
+
+    def hidden_reason(self, mod: Mod) -> str:
+        """Why safe browsing hides (and won't install) this mod; always "" with Unsafe browsing on."""
+        return "" if self.unsafe else R.hidden_reason(self.reports.get(mod.id))
+
+    def mod_tags(self, mod: Mod) -> set[str]:
+        """Tags the search FILTERS menu can hide: unreviewed, nosource, singleplayer, ai, reported, bugs, outdated."""
+        entry = self.reports.get(mod.id)
+        tags = set()
+        if mod.source == "github" and not mod.registry:
+            tags.add("unreviewed")
+        if no_source(mod):
+            tags.add("nosource")
+        if mod.category == "singleplayer" or advantages(mod) or R.confirmed(entry, "advantage"):
+            tags.add("singleplayer")
+        if mod.ai_assisted:
+            tags.add("ai")
+        if R.reported(entry):
+            tags.add("reported")
+        if entry and entry.get("bug"):
+            tags.add("bugs")
+        if self.compat_installed(mod)[0] == "outdated":
+            tags.add("outdated")
+        return tags
+
+    def set_unsafe(self, on: bool) -> bool:
+        if on and not self.unsafe and not self._confirm(
+                "UNSAFE BROWSING", "Show and allow installing every mod NOVA finds, including mods confirmed "
+                "malicious, held for review after several malicious reports, or confirmed to use stolen assets or "
+                "break the Nuclear Option EULA?\n\nThis is how NOVA worked before 1.8. NOVA still warns you before "
+                "installing a reported mod.", "TURN ON UNSAFE BROWSING"):
+            return False
+        self.settings.data["unsafe_browsing"] = on
+        self.settings.save()
+        self.notify("⚠ Unsafe browsing on — nothing is hidden." if on else "Safe browsing on.")
+        self.refresh_all()
+        return True
+
+    def _blocked_install(self, mod: Mod) -> bool:
+        """Safe browsing: refuse mods it hides. True = blocked."""
+        why = self.hidden_reason(mod)
+        if not why:
+            return False
+        box = QMessageBox(self)
+        box.setWindowTitle("BLOCKED")
+        box.setText(f"☣ NOVA won't install {mod.name}: {why.lower()}.\n\n"
+                    "Reports and the maintainers' decision are on the mod page. To install it anyway, turn on "
+                    "Unsafe browsing in Settings → Safety.")
+        read = box.addButton("READ REPORTS", QMessageBox.AcceptRole)
+        box.addButton("OK", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is read:
+            self.open_mod(mod)
+        return True
+
+    def _show_disclaimer(self):
+        if self.settings.data.get("disclaimer_seen"):
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("ABOUT NOVA")
+        box.setText(f"{DISCLAIMER}\n\nNOVA lists mods made by the community. Mods belong to their authors, and "
+                    "you install them at your own risk. Safe browsing (on by default) hides mods that players and "
+                    "maintainers have flagged as malicious, stolen or EULA-breaking.")
+        box.addButton("GOT IT", QMessageBox.AcceptRole)
+        box.exec()
+        self.settings.data["disclaimer_seen"] = True
+        self.settings.save()
 
     def report_level(self, mod: Mod) -> str:
         return R.level(self.reports.get(mod.id))
@@ -442,9 +526,10 @@ class MainWindow(QMainWindow):
         for mid, rec in self.library.installed.items():
             entry = self.reports.get(mid)
             lvl = R.level(entry)
-            if lvl not in ("confirmed", "malicious", "suspect"):
+            hidden = R.hidden_reason(entry)
+            if lvl not in ("confirmed", "malicious", "suspect") and not hidden:
                 continue
-            stamp = f"{lvl}:{entry.get('malicious', 0)}"
+            stamp = f"{lvl}:{entry.get('malicious', 0)}:{hidden}"
             if seen.get(mid) != stamp:
                 seen[mid] = stamp
                 hits.append(f"  • {rec['mod'].get('name', mid)} — {R.summary(entry)}")
@@ -453,7 +538,7 @@ class MainWindow(QMainWindow):
         self.settings.save()
         box = QMessageBox(self)
         box.setWindowTitle("REPORTED MODS INSTALLED")
-        box.setText("☣ Players have reported mods you have installed as malicious:\n\n" + "\n".join(hits) +
+        box.setText("☣ Mods you have installed have been reported:\n\n" + "\n".join(hits) +
                     "\n\nRead the reports on each mod's page and uninstall anything you don't trust.")
         look = box.addButton("OPEN MY HANGAR", QMessageBox.AcceptRole)
         look.setObjectName("primary")
@@ -466,10 +551,14 @@ class MainWindow(QMainWindow):
         """Before installing: make the user look at malicious reports. True = go ahead."""
         entry = self.reports.get(mod.id)
         lvl = R.level(entry)
-        if lvl not in ("confirmed", "malicious", "suspect") or mod.id in self._report_ok:
+        hidden = R.hidden_reason(entry)
+        if (lvl not in ("confirmed", "malicious", "suspect") and not hidden) or mod.id in self._report_ok:
             return True
         box = QMessageBox(self)
-        if lvl == "confirmed":
+        if hidden and lvl != "confirmed" and lvl != "malicious":
+            box.setWindowTitle(hidden.split(" —")[0])
+            head = f"☣ {mod.name}: {hidden.lower()}.\n\n{R.summary(entry)}."
+        elif lvl == "confirmed":
             box.setWindowTitle("CONFIRMED MALICIOUS")
             head = (f"☣ {mod.name} has been CONFIRMED MALICIOUS by the NOVA maintainers.\n\n"
                     "Installing it can harm your PC or your account. NOVA strongly recommends you don't.")
@@ -501,10 +590,9 @@ class MainWindow(QMainWindow):
         rec = self.library.installed.get(mod.id) or {}
         dlg = QDialog(self)
         dlg.setWindowTitle(f"REPORT {mod.name}")
-        dlg.setMinimumWidth(560)
-        bad = QRadioButton("MALICIOUS — steals data, runs or downloads something harmful, damages files")
-        bug = QRadioButton("KNOWN BUG — crashes, breaks the game or other mods, doesn't work")
-        bad.setChecked(True)
+        dlg.setMinimumWidth(820)
+        radios = {k: QRadioButton(f"{name.upper()} — {R.KIND_HELP[k]}") for k, name in R.KINDS.items()}
+        radios["malicious"].setChecked(True)
         ver = QLineEdit(version or rec.get("version", "") or mod.version)
         ver.setPlaceholderText("which version (leave blank if unsure)")
         text = QPlainTextEdit()
@@ -518,12 +606,12 @@ class MainWindow(QMainWindow):
         cancel = QPushButton("CANCEL", cursor=Qt.PointingHandCursor)
         send.clicked.connect(dlg.accept)
         cancel.clicked.connect(dlg.reject)
-        dlg.setLayout(vbox(label(f"WHAT'S WRONG WITH {mod.name.upper()}?", "h2"), bad, bug,
+        dlg.setLayout(vbox(label(f"WHAT'S WRONG WITH {mod.name.upper()}?", "h2"), *radios.values(),
                            label("VERSION", "specKey"), ver, label("DETAILS", "specKey"), text, note,
                            hbox(None, cancel, send), margins=(22, 20, 22, 20), spacing=10))
         if dlg.exec() != QDialog.Accepted:
             return
-        kind = "malicious" if bad.isChecked() else "bug"
+        kind = next(k for k, r in radios.items() if r.isChecked())
         args = (mod.id, mod.name, kind, ver.text().strip(), text.toPlainText(), mod.html_url)
         token = self.settings.token
 
@@ -746,7 +834,10 @@ class MainWindow(QMainWindow):
             if failed:
                 self.notify(f"Couldn't reach: {', '.join(failed)}", error=True)
             extra = f"  {nexus} Nexus mods were added to Favorites." if nexus else ""
-            items = [(m, p) for m, p in items if self._warn_reported(m)]
+            held = [m.name for m, _ in items if self.hidden_reason(m)]
+            if held:
+                self.notify(f"Skipped (blocked by safe browsing): {', '.join(held)}", error=True)
+            items = [(m, p) for m, p in items if not self.hidden_reason(m) and self._warn_reported(m)]
             if not items:
                 return
             self.notify(f"Installing {len(items)} mods from {pack.get('title') or 'the pack'} ...{extra}")
@@ -812,7 +903,7 @@ class MainWindow(QMainWindow):
             self.notify("Set your Nuclear Option folder first.", error=True)
             self.go("settings")
             return
-        if not self._warn_reported(mod):
+        if self._blocked_install(mod) or not self._warn_reported(mod):
             return
         if mod.source == "workshop":
             self.open_in_steam(mod)
