@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "NOVA"
-APP_VERSION = "1.7.0"  # bump with every release tag; the in-app updater compares against it
+APP_VERSION = "1.8.0"  # bump with every release tag; the in-app updater compares against it
 
 # Required by section 5.2 of the Nuclear Option EULA for anything using the game's name or trademarks.
 DISCLAIMER = ("This project is an unofficial community modification and is not affiliated with, sponsored by, or "
